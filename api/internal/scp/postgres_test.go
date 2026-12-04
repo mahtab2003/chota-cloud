@@ -81,6 +81,10 @@ func TestPostgresMigrateEmitsSerialDDL(t *testing.T) {
 	// Phase 7 CREATEs, same pattern.
 	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS payments`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS snapshots`).WillReturnResult(sqlmock.NewResult(0, 0))
+	// Phase 8 CREATEs, same pattern.
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS tickets`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`BIGSERIAL PRIMARY KEY`).WillReturnResult(sqlmock.NewResult(0, 0)) // ticket_messages
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS ticket_reads`).WillReturnResult(sqlmock.NewResult(0, 0))
 	// Phase 2 ALTERs fail on a fresh Postgres ("already exists" path is
 	// for sqlite wording; pg returns a duplicate-column error that the
 	// migrator also tolerates) — simulate success here.

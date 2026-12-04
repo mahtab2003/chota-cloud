@@ -227,6 +227,10 @@ type AuditEntry struct {
 	Action    string    `json:"action"`
 	Detail    string    `json:"detail"`
 	CreatedAt time.Time `json:"created_at"`
+	// Username is a read-model convenience populated only by the
+	// Phase 8 admin audit viewer (joined from accounts); AuditFor
+	// leaves it empty.
+	Username string `json:"username,omitempty"`
 }
 
 // Node is a registered fleet host (Phase 2 telemetry). A node with
@@ -453,6 +457,21 @@ func (s *Store) migrate() error {
 			name TEXT NOT NULL, provider_ref TEXT NOT NULL DEFAULT '',
 			price_cents INTEGER NOT NULL DEFAULT 0, next_charge_at TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL)`,
+		// Phase 8 tables: support tickets (threads + per-viewer read
+		// markers for the unread badges). Attachments are out of scope.
+		`CREATE TABLE IF NOT EXISTS tickets(
+			id TEXT PRIMARY KEY, account_id TEXT NOT NULL, subject TEXT NOT NULL,
+			category TEXT NOT NULL DEFAULT 'general', status TEXT NOT NULL DEFAULT 'open',
+			standing_entry_id INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS ticket_messages(
+			id ` + autoID + `, ticket_id TEXT NOT NULL, author_id TEXT NOT NULL,
+			author_role TEXT NOT NULL DEFAULT 'user', body TEXT NOT NULL,
+			created_at TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS ticket_reads(
+			ticket_id TEXT NOT NULL, account_id TEXT NOT NULL,
+			last_read_id INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY(ticket_id, account_id))`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {

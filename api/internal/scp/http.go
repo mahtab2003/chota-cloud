@@ -3,17 +3,25 @@ package scp
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"time"
 )
 
 type Server struct {
 	svc *Service
 	mux *http.ServeMux
+	// Phase 8: in-memory rate limiting (see ratelimit.go). Fields are
+	// read at request time so tests can tighten them after NewServer.
+	rl             *rateLimiter
+	AuthRateLimit  int // register+login attempts per minute per IP
+	ClaimRateLimit int // claim calls per minute per account / IP
 }
 
 func NewServer(svc *Service) *Server {
-	s := &Server{svc: svc, mux: http.NewServeMux()}
+	s := &Server{svc: svc, mux: http.NewServeMux(), rl: newRateLimiter(),
+		AuthRateLimit: defaultAuthRateLimit, ClaimRateLimit: defaultClaimRateLimit}
 	s.routes()
 	return s
 }
@@ -24,8 +32,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]string{"status": "ok"})
 	})
-	s.mux.HandleFunc("POST /api/auth/register", s.handleRegister)
-	s.mux.HandleFunc("POST /api/auth/login", s.handleLogin)
+	s.mux.HandleFunc("POST /api/auth/register", s.limitByIP("auth", func() int { return s.AuthRateLimit }, s.handleRegister))
+	s.mux.HandleFunc("POST /api/auth/login", s.limitByIP("auth", func() int { return s.AuthRateLimit }, s.handleLogin))
 	s.mux.HandleFunc("POST /api/auth/logout", s.auth(s.handleLogout))
 	s.mux.HandleFunc("GET /api/accounts/me", s.auth(s.handleMe))
 	s.mux.HandleFunc("POST /api/accounts/me/discord/link", s.auth(s.handleDiscordLink))
@@ -70,10 +78,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/store", s.auth(s.handleStore))
 	s.mux.HandleFunc("POST /api/store/buy", s.auth(s.handleStoreBuy))
 	s.mux.HandleFunc("GET /api/claims", s.auth(s.handleClaims))
-	s.mux.HandleFunc("POST /api/claims/daily", s.auth(s.handleClaimDaily))
-	s.mux.HandleFunc("POST /api/claims/link/start", s.auth(s.handleLinkStart))
-	s.mux.HandleFunc("POST /api/claims/link/complete", s.handleLinkComplete)
-	s.mux.HandleFunc("POST /api/claims/invite", s.auth(s.handleInviteCreate))
+	s.mux.HandleFunc("POST /api/claims/daily", s.auth(s.limitByAccount("claim", func() int { return s.ClaimRateLimit }, s.handleClaimDaily)))
+	s.mux.HandleFunc("POST /api/claims/link/start", s.auth(s.limitByAccount("claim", func() int { return s.ClaimRateLimit }, s.handleLinkStart)))
+	s.mux.HandleFunc("POST /api/claims/link/complete", s.limitByIP("claim", func() int { return s.ClaimRateLimit }, s.handleLinkComplete))
+	s.mux.HandleFunc("POST /api/claims/invite", s.auth(s.limitByAccount("claim", func() int { return s.ClaimRateLimit }, s.handleInviteCreate)))
 	s.mux.HandleFunc("POST /api/providers/discord/boost", s.handleBoostRegister)
 	s.mux.HandleFunc("POST /api/providers/discord/boost-ended", s.handleBoostEnded)
 	s.mux.HandleFunc("GET /api/banners", s.auth(s.handleBanners))
@@ -92,6 +100,20 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/workloads/{id}/snapshots", s.auth(s.handleSnapshotCreate))
 	s.mux.HandleFunc("POST /api/workloads/{id}/snapshots/{snapID}/restore", s.auth(s.handleSnapshotRestore))
 	s.mux.HandleFunc("DELETE /api/workloads/{id}/snapshots/{snapID}", s.auth(s.handleSnapshotDelete))
+	// Phase 8: support tickets (incl. suspension appeals from the
+	// Standing page), the admin console (overview, cross-account
+	// audit viewer, suspension restore), and the public status page.
+	s.mux.HandleFunc("GET /api/status", s.handleStatus)
+	s.mux.HandleFunc("POST /api/tickets", s.auth(s.handleTicketCreate))
+	s.mux.HandleFunc("GET /api/tickets", s.auth(s.handleTicketList))
+	s.mux.HandleFunc("GET /api/tickets/unread", s.auth(s.handleTicketUnread))
+	s.mux.HandleFunc("GET /api/tickets/{id}", s.auth(s.handleTicketGet))
+	s.mux.HandleFunc("POST /api/tickets/{id}/reply", s.auth(s.handleTicketReply))
+	s.mux.HandleFunc("POST /api/tickets/{id}/status", s.auth(s.handleTicketStatus))
+	s.mux.HandleFunc("GET /api/admin/tickets", s.admin(s.handleAdminTicketList))
+	s.mux.HandleFunc("GET /api/admin/overview", s.admin(s.handleAdminOverview))
+	s.mux.HandleFunc("GET /api/admin/audit", s.admin(s.handleAdminAudit))
+	s.mux.HandleFunc("POST /api/admin/accounts/{id}/lift", s.admin(s.handleAdminLift))
 }
 
 type handlerFunc func(w http.ResponseWriter, r *http.Request, a *Account)
@@ -1035,4 +1057,176 @@ func (s *Server) handleAdminFlag(w http.ResponseWriter, r *http.Request, a *Acco
 		return
 	}
 	writeJSON(w, 200, sus)
+}
+
+// ---------- Phase 8 handlers: tickets, admin console, status ----------
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	st, err := s.svc.PublicStatus()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, st)
+}
+
+func (s *Server) handleTicketCreate(w http.ResponseWriter, r *http.Request, a *Account) {
+	var b struct {
+		Subject         string `json:"subject"`
+		Category        string `json:"category"`
+		StandingEntryID int64  `json:"standing_entry_id"`
+		Body            string `json:"body"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	t, err := s.svc.CreateTicket(a, b.Subject, b.Category, b.StandingEntryID, b.Body)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 201, t)
+}
+
+func (s *Server) handleTicketList(w http.ResponseWriter, r *http.Request, a *Account) {
+	tickets, err := s.svc.ListTicketsFor(a)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if tickets == nil {
+		tickets = []Ticket{}
+	}
+	unread, _ := s.svc.UnreadTicketCount(a)
+	writeJSON(w, 200, map[string]any{"tickets": tickets, "unread_total": unread})
+}
+
+func (s *Server) handleTicketUnread(w http.ResponseWriter, r *http.Request, a *Account) {
+	n, err := s.svc.UnreadTicketCount(a)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"unread": n})
+}
+
+func (s *Server) handleTicketGet(w http.ResponseWriter, r *http.Request, a *Account) {
+	t, msgs, err := s.svc.GetTicket(a, r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if msgs == nil {
+		msgs = []TicketMessage{}
+	}
+	writeJSON(w, 200, map[string]any{"ticket": t, "messages": msgs})
+}
+
+func (s *Server) handleTicketReply(w http.ResponseWriter, r *http.Request, a *Account) {
+	var b struct {
+		Body string `json:"body"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	t, msg, err := s.svc.ReplyTicket(a, r.PathValue("id"), b.Body)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ticket": t, "message": msg})
+}
+
+func (s *Server) handleTicketStatus(w http.ResponseWriter, r *http.Request, a *Account) {
+	var b struct {
+		Status string `json:"status"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	t, err := s.svc.SetTicketStatus(a, r.PathValue("id"), b.Status)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, t)
+}
+
+func (s *Server) handleAdminTicketList(w http.ResponseWriter, r *http.Request, a *Account) {
+	tickets, err := s.svc.AdminListTickets(a, r.URL.Query().Get("status"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if tickets == nil {
+		tickets = []Ticket{}
+	}
+	writeJSON(w, 200, map[string]any{"tickets": tickets})
+}
+
+func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request, a *Account) {
+	stats, accounts, err := s.svc.AdminOverview()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"stats": stats, "accounts": accounts})
+}
+
+func (s *Server) handleAdminAudit(w http.ResponseWriter, r *http.Request, a *Account) {
+	q := r.URL.Query()
+	f := AuditFilter{Account: q.Get("account"), Action: q.Get("action")}
+	if v := q.Get("from"); v != "" {
+		if t, err := time.Parse("2006-01-02", v); err == nil {
+			f.From = t
+		} else if t, err := time.Parse(time.RFC3339, v); err == nil {
+			f.From = t
+		} else {
+			writeErr(w, ErrValidation)
+			return
+		}
+	}
+	if v := q.Get("to"); v != "" {
+		if t, err := time.Parse("2006-01-02", v); err == nil {
+			f.To = t.Add(24*time.Hour - time.Second) // inclusive day
+		} else if t, err := time.Parse(time.RFC3339, v); err == nil {
+			f.To = t
+		} else {
+			writeErr(w, ErrValidation)
+			return
+		}
+	}
+	if v := q.Get("limit"); v != "" {
+		var n int
+		if _, err := fmt.Sscanf(v, "%d", &n); err == nil {
+			f.Limit = n
+		}
+	}
+	entries, err := s.svc.AdminAudit(f)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if entries == nil {
+		entries = []AuditEntry{}
+	}
+	writeJSON(w, 200, map[string]any{"audit": entries})
+}
+
+func (s *Server) handleAdminLift(w http.ResponseWriter, r *http.Request, a *Account) {
+	target, err := s.svc.AccountByID(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.svc.AdminLiftSuspension(a.ID, target.ID); err != nil {
+		writeErr(w, err)
+		return
+	}
+	fresh, err := s.svc.AccountByID(target.ID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, fresh)
 }

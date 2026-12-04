@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, engineLabel, formatRuntime, getToken, setToken, type Account, type BackupInfo, type BannerSlot, type ClaimCentreState, type MembershipStatus, type NodeInfo, type Pool, type RuntimeStatus, type StandingEntry, type StoreItem, type StorePurchase, type Suspension, type TemplateInfo, type VMTemplateInfo, type Workload } from './api'
+import { api, engineLabel, formatRuntime, getToken, paidPriceCents, setToken, type Account, type BackupInfo, type BannerSlot, type ClaimCentreState, type MembershipStatus, type MoneyConfig, type NodeInfo, type PaymentInfo, type Pool, type RuntimeStatus, type SnapshotInfo, type StandingEntry, type StoreItem, type StorePurchase, type Suspension, type TemplateInfo, type VMTemplateInfo, type Workload } from './api'
 import PoolMeters, { Meter } from './components/PoolMeters'
 
 type Page = 'dashboard' | 'workloads' | 'wallet' | 'membership' | 'store' | 'claims' | 'standing' | 'audit' | 'nodes'
@@ -124,7 +124,7 @@ export default function App() {
           {page === 'dashboard' && (
             <Dashboard pool={pool} balances={balances} workloads={workloads} account={account} refresh={refresh} go={setPage} />
           )}
-          {page === 'workloads' && <WorkloadsPage workloads={workloads} refresh={refresh} suspended={!!suspension} />}
+          {page === 'workloads' && <WorkloadsPage workloads={workloads} refresh={refresh} suspended={!!suspension} balances={balances} />}
           {page === 'wallet' && <WalletPage runtime={runtime} refresh={refresh} go={setPage} />}
           {page === 'membership' && <MembershipPage refresh={refresh} />}
           {page === 'store' && <StorePage refresh={refresh} />}
@@ -305,7 +305,7 @@ function Dashboard({
   )
 }
 
-export function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Workload[]; refresh: () => void; suspended: boolean }) {
+export function WorkloadsPage({ workloads, refresh, suspended, balances }: { workloads: Workload[]; refresh: () => void; suspended: boolean; balances?: Record<string, number> }) {
   const [name, setName] = useState('')
   const [kind, setKind] = useState('container')
   const [driver, setDriver] = useState('auto')
@@ -313,6 +313,14 @@ export function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Wo
   const [ram, setRam] = useState(256)
   const [disk, setDisk] = useState(1024)
   const [err, setErr] = useState('')
+  // Phase 7: paid dedicated builder (Plan v2 §12 rail 3). The price
+  // is quoted live from the same formula the API charges with; the
+  // API re-checks the Funds balance at create.
+  const [paid, setPaid] = useState(false)
+  const paidPrice = paidPriceCents(cpu, ram)
+  const fundsBalance = balances?.funds ?? 0
+  const paidAffordable = fundsBalance >= paidPrice
+  const paidStorageOK = disk <= 102400
   // Phase 3: game/app template catalogue + picker.
   const [templates, setTemplates] = useState<TemplateInfo[]>([])
   const [templateId, setTemplateId] = useState('')
@@ -427,7 +435,24 @@ export function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Wo
           <label className="field">CPU %<input className="input" type="number" value={cpu} onChange={(e) => setCpu(Number(e.target.value))} /></label>
           <label className="field">RAM MB<input className="input" type="number" value={ram} onChange={(e) => setRam(Number(e.target.value))} /></label>
           <label className="field">Disk MB<input className="input" type="number" value={disk} onChange={(e) => setDisk(Number(e.target.value))} /></label>
+          <label className="field">Billing
+            <span className="row-actions" style={{ marginTop: 4 }}>
+              <input type="checkbox" checked={paid} onChange={(e) => setPaid(e.target.checked)} data-testid="paid-toggle" aria-label="Paid dedicated workload" />
+              Paid dedicated (Funds, monthly)
+            </span>
+          </label>
         </div>
+        {paid && (
+          <p className="sub" style={{ marginTop: 8 }} data-testid="paid-price">
+            <b>€{(paidPrice / 100).toFixed(2)} / month</b> from Funds — €1 per CPU thread + €1 per GB RAM, from €2/month,
+            100 GB storage included. Paid workloads use <b>no pool, no Runtime</b> and are never queued, parked by the
+            idle policy, cut or suspended. First month is charged on creation; renewals are charged monthly — if a
+            renewal can't be paid the workload stops and is deleted 3 days later. Your Funds balance is{' '}
+            <b>€{(fundsBalance / 100).toFixed(2)}</b>.
+            {!paidStorageOK && <> <b>Disk is above the included 100 GB — lower it to at most 102400 MB.</b></>}
+            {paidStorageOK && !paidAffordable && <> <b>Not enough Funds for the first month — top up Funds on the Wallet page first.</b></>}
+          </p>
+        )}
         {kind === 'game' && template && (
           <p className="sub" style={{ marginTop: 8 }}>
             {template.description} Image <b>{template.image}</b> · container port(s) {template.container_ports.join(', ')}{' '}
@@ -446,7 +471,7 @@ export function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Wo
         {err && <div className="error">{err}</div>}
         <button
           className="btn btn-primary"
-          disabled={suspended}
+          disabled={suspended || (paid && (!paidAffordable || !paidStorageOK))}
           onClick={() => act(() => api.createWorkload({
             name, kind, cpu_percent: cpu, ram_mb: ram, disk_mb: disk,
             driver: driver !== 'auto' ? driver : undefined,
@@ -454,9 +479,10 @@ export function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Wo
             ci_user: kind === 'vm' && ciUser ? ciUser : undefined,
             ci_password: kind === 'vm' && ciPassword ? ciPassword : undefined,
             ssh_keys: kind === 'vm' && sshKeys ? sshKeys : undefined,
+            paid: paid || undefined,
           }))}
         >
-          Create
+          {paid ? `Create paid — €${(paidPrice / 100).toFixed(2)} / month` : 'Create'}
         </button>
         {suspended && <p className="sub" style={{ marginTop: 8 }}>Creation is blocked while the account is suspended.</p>}
       </div>
@@ -464,15 +490,29 @@ export function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Wo
       <div className="cards">
         {workloads.map((w) => (
           <div className="card" key={w.id}>
-            <h3>{w.name} <span className={`badge ${w.state}`}>{w.state}</span></h3>
+            <h3>{w.name} <span className={`badge ${w.state}`}>{w.state}</span>{w.paid && <> <span className="badge" data-testid="paid-badge">Paid</span></>}</h3>
             <p className="sub">
               {w.kind} · {w.cpu_percent}% CPU · {w.ram_mb} MB RAM · {w.disk_mb} MB disk
-              {w.kind === 'vm' ? ' (reserves 2×)' : ''}
+              {w.kind === 'vm' && !w.paid ? ' (reserves 2×)' : ''}
+              {w.paid ? ' (billed from Funds — no pool)' : ''}
             </p>
             <p className="sub">
               <span className="badge">{engineLabel(w)}</span>
               {w.provider_id ? ` · ${w.provider_id}` : ''}
             </p>
+            {w.paid && (
+              <p className="sub" data-testid="paid-billing">
+                💶 <b>€{((w.price_cents ?? 0) / 100).toFixed(2)} / month</b> from Funds
+                {w.billing_state === 'active' && w.next_charge_at && <> · renews {new Date(w.next_charge_at).toLocaleDateString()}</>}
+                {w.billing_state === 'past_due' && (
+                  <> · <b>Payment failed — this workload is stopped and will be deleted
+                  {w.past_due_since ? ` on ${new Date(new Date(w.past_due_since).getTime() + 3 * 86400000).toLocaleDateString()}` : ' in 3 days'} unless Funds are topped up.</b></>
+                )}
+                {w.billing_state === 'cancelled' && w.next_charge_at && (
+                  <> · <b>Renewal cancelled — runs until {new Date(w.next_charge_at).toLocaleDateString()}, then it is deleted.</b></>
+                )}
+              </p>
+            )}
             {w.template_id && (
               <p className="sub">
                 Template {w.template_id}
@@ -487,7 +527,7 @@ export function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Wo
                 automatically when capacity frees; your pool reservation is already held.
               </p>
             )}
-            {w.kind === 'game' && w.state !== 'queued' && (w.idle_seconds ?? 0) > 0 && (
+            {w.kind === 'game' && !w.paid && w.state !== 'queued' && (w.idle_seconds ?? 0) > 0 && (
               <p className="sub">
                 Idle {formatRuntime(w.idle_seconds ?? 0)}
                 {w.state === 'parked' && w.hibernates_at
@@ -506,13 +546,14 @@ export function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Wo
               <button className="btn btn-sm" disabled={!['stopped', 'parked', 'hibernated'].includes(w.state)} onClick={() => act(() => api.startWorkload(w.id))}>Start</button>
               <button className="btn btn-sm" disabled={w.state !== 'running' && w.state !== 'queued'} onClick={() => act(() => api.stopWorkload(w.id))}>{w.state === 'queued' ? 'Leave queue' : 'Stop'}</button>
               <button className="btn btn-sm btn-danger" disabled={w.state === 'suspended'} onClick={() => act(() => api.deleteWorkload(w.id))}>Delete</button>
+              {w.paid && w.billing_state === 'active' && (
+                <button className="btn btn-sm" onClick={() => act(() => api.cancelWorkload(w.id))}>Cancel renewal</button>
+              )}
             </div>
             {w.kind === 'game' ? (
               <BackupsSection workload={w} />
             ) : (
-              <p className="sub" style={{ marginTop: 10 }}>
-                Backups are not included for containers/VMs on the free tier — snapshots are a paid add-on.
-              </p>
+              <SnapshotsSection workload={w} />
             )}
           </div>
         ))}
@@ -596,6 +637,92 @@ export function BackupsSection({ workload }: { workload: Workload }) {
   )
 }
 
+/** Paid VPS snapshots (Phase 7): containers/VMs get NO backups on
+ * the free tier — the Phase 5 sentence stays, and directly under it
+ * sits the paid add-on it pointed at: snapshots billed from Funds
+ * per month, created/restored/deleted against the node. */
+export function SnapshotsSection({ workload }: { workload: Workload }) {
+  const [snaps, setSnaps] = useState<SnapshotInfo[] | null>(null)
+  const [price, setPrice] = useState(50)
+  const [name, setName] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api.snapshots(workload.id)
+      setSnaps(r.snapshots)
+      setPrice(r.price_cents_per_month)
+    } catch (ex) {
+      setMsg(ex instanceof Error ? ex.message : 'failed to load snapshots')
+      setSnaps([])
+    }
+  }, [workload.id])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  const run = async (fn: () => Promise<unknown>, ok: string) => {
+    setBusy(true)
+    setMsg('')
+    try {
+      await fn()
+      setMsg(ok)
+      await load()
+    } catch (ex) {
+      setMsg(ex instanceof Error ? ex.message : 'failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div style={{ marginTop: 12 }} data-testid="snapshots-section">
+      <h4 style={{ margin: '0 0 4px' }}>
+        Snapshots {snaps ? <span className="sub">— {snaps.length} active</span> : ''}
+      </h4>
+      <p className="sub">
+        Backups are not included for containers/VMs on the free tier — snapshots are a paid add-on:{' '}
+        <b>€{(price / 100).toFixed(2)} per snapshot per month</b> from Funds, charged on creation and renewed
+        monthly. A renewal that can't be charged deletes the snapshot. Restoring rolls the workload back and
+        leaves it stopped; deleting a snapshot stops its billing (the current month is not refunded).
+      </p>
+      {snaps === null ? (
+        <p className="sub">Loading snapshots…</p>
+      ) : snaps.length === 0 ? (
+        <p className="sub">No snapshots yet.</p>
+      ) : (
+        snaps.map((sn) => (
+          <div className="row-actions" key={sn.id} style={{ justifyContent: 'space-between' }}>
+            <span className="sub">
+              <b>{sn.name}</b> · €{(sn.price_cents / 100).toFixed(2)}/month · taken {new Date(sn.created_at).toLocaleString()}
+              {sn.next_charge_at ? ` · renews ${new Date(sn.next_charge_at).toLocaleDateString()}` : ''}
+            </span>
+            <span className="row-actions">
+              <button className="btn btn-sm" disabled={busy} onClick={() => run(() => api.restoreSnapshot(workload.id, sn.id), 'Snapshot restored — workload left stopped.')}>Restore</button>
+              <button className="btn btn-sm btn-danger" disabled={busy} onClick={() => run(() => api.deleteSnapshot(workload.id, sn.id), 'Snapshot deleted — billing stopped.')}>Delete</button>
+            </span>
+          </div>
+        ))
+      )}
+      <div className="row-actions" style={{ marginTop: 6 }}>
+        <input className="input" style={{ maxWidth: 200 }} placeholder="Snapshot name" value={name} onChange={(e) => setName(e.target.value)} aria-label="Snapshot name" />
+        <button
+          className="btn btn-sm btn-primary"
+          disabled={busy}
+          onClick={() => run(
+            () => api.createSnapshot(workload.id, name || 'snapshot', `web-snap-${Date.now()}-${Math.random().toString(36).slice(2)}`),
+            `Snapshot created — €${(price / 100).toFixed(2)}/month from Funds.`)}
+        >
+          Take snapshot — €{(price / 100).toFixed(2)}/mo
+        </button>
+      </div>
+      {msg && <p className="sub" style={{ marginTop: 6 }}>{msg}</p>}
+    </div>
+  )
+}
+
 /** Admin-only fleet view (Phase 2): registered nodes, heartbeat status,
  * capacity vs reported usage. Registration itself is an API action. */
 export function NodesPage() {
@@ -649,22 +776,80 @@ export function NodesPage() {
   )
 }
 
-function WalletPage({ runtime, refresh, go }: { runtime: RuntimeStatus | null; refresh: () => void; go: (p: Page) => void }) {
+export function WalletPage({ runtime, refresh, go }: { runtime: RuntimeStatus | null; refresh: () => void; go: (p: Page) => void }) {
   const [data, setData] = useState<{ balances: Record<string, number>; entries: { id: number; currency: string; amount: number; reason: string; created_at: string }[] } | null>(null)
   const [membership, setMembership] = useState<MembershipStatus | null>(null)
   const [topTokens, setTopTokens] = useState(1)
   const [topMsg, setTopMsg] = useState('')
+  // Phase 7: Funds top-up (packs, provider state, payment history).
+  const [money, setMoney] = useState<MoneyConfig | null>(null)
+  const [payments, setPayments] = useState<PaymentInfo[]>([])
+  const [fundMsg, setFundMsg] = useState('')
+  const loadPayments = useCallback(() => {
+    api.payments().then((r) => setPayments(r.payments)).catch(() => {})
+  }, [])
   useEffect(() => {
     api.wallet().then(setData).catch(() => {})
     api.membership().then(setMembership).catch(() => {})
-  }, [])
+    api.money().then(setMoney).catch(() => {})
+    loadPayments()
+  }, [loadPayments])
   if (!data) return <div className="card">Loading wallet…</div>
+  const packs = money?.topup_packs_cents ?? [100, 500, 1000]
   return (
     <>
       <div className="stat-grid">
         <div className="stat"><div className="k">Credits</div><div className="v">{data.balances.credits ?? 0}</div><div className="s">permanent resources</div></div>
         <div className="stat"><div className="k">Tokens</div><div className="v">{data.balances.tokens ?? 0}</div><div className="s">runtime & membership</div></div>
         <div className="stat"><div className="k">Funds</div><div className="v">€{((data.balances.funds ?? 0) / 100).toFixed(2)}</div><div className="s">paid workloads</div></div>
+      </div>
+      <div className="card" data-testid="funds-topup">
+        <h3>Funds top-up — real money for paid workloads</h3>
+        <p className="sub">
+          Funds pay for paid dedicated workloads and VPS snapshots, billed monthly. Top-ups are the plan's
+          EUR 1 / 5 / 10 packs via the payment provider ({money?.provider ?? '…'}). Funds are credited only when
+          the provider's signed confirmation arrives — exactly once per payment, however often the provider
+          retries. {money?.warning}
+        </p>
+        <div className="row-actions" style={{ marginTop: 8 }}>
+          {packs.map((cents) => (
+            <button
+              key={cents}
+              className="btn btn-primary"
+              onClick={async () => {
+                setFundMsg('')
+                try {
+                  const r = await api.topupFunds(cents)
+                  setFundMsg(`Checkout started for €${(cents / 100).toFixed(2)} (ref ${r.payment.provider_ref}) — status “pending” until the provider confirms. With the FAKE provider no real payment exists to confirm it; a real provider would redirect you to its checkout page.`)
+                  loadPayments()
+                } catch (ex) {
+                  setFundMsg(ex instanceof Error ? ex.message : 'top-up failed')
+                }
+              }}
+            >
+              Top up €{(cents / 100).toFixed(0)}
+            </button>
+          ))}
+        </div>
+        {fundMsg && <p className="sub" style={{ marginTop: 8 }}>{fundMsg}</p>}
+        {payments.length > 0 && (
+          <table className="table" data-testid="payments-list" style={{ marginTop: 10 }}>
+            <thead><tr><th>When</th><th>Amount</th><th>State</th><th>Reference</th></tr></thead>
+            <tbody>
+              {payments.map((p) => (
+                <tr key={p.id}>
+                  <td>{new Date(p.created_at).toLocaleString()}</td>
+                  <td>€{(p.amount_cents / 100).toFixed(2)}</td>
+                  <td>
+                    {p.state}
+                    {p.refund_blocked_reason && <> — <b>refund blocked:</b> {p.refund_blocked_reason}</>}
+                  </td>
+                  <td>{p.provider_ref}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
       {membership && (
         <div className="card" data-testid="wallet-membership">

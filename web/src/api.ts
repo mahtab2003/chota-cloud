@@ -164,7 +164,68 @@ export interface Workload {
   deletes_at?: string
   idle_seconds?: number
   runtime_hold?: boolean
+  /** Phase 7: paid dedicated workloads (Plan v2 §12 rail 3) —
+   * billed monthly from Funds, exempt from pool/Runtime/queue/
+   * limbo. billing_state: active | past_due | cancelled. */
+  paid?: boolean
+  price_cents?: number
+  billing_state?: string
+  next_charge_at?: string
+  past_due_since?: string
   created_at: string
+}
+
+/** Phase 7: one provider payment (Funds top-up checkout). */
+export interface PaymentInfo {
+  id: string
+  provider: string
+  provider_ref: string
+  provider_payment_id?: string
+  kind: string
+  amount_cents: number
+  state: string // pending | paid | failed | cancelled | refunded
+  refund_blocked_reason?: string
+  created_at: string
+  paid_at?: string
+  refunded_at?: string
+}
+
+/** Phase 7: one paid VPS snapshot (Plan v2 §4 add-on). */
+export interface SnapshotInfo {
+  id: string
+  workload_id: string
+  name: string
+  provider_ref: string
+  price_cents: number
+  next_charge_at?: string
+  created_at: string
+}
+
+/** Phase 7: the money read model (GET /api/money) — the same
+ * constants the API charges with, plus the provider's FAKE warning. */
+export interface MoneyConfig {
+  provider: string
+  fake_provider: boolean
+  warning: string
+  topup_packs_cents: number[]
+  paid_cpu_cents_per_thread_month: number
+  paid_ram_cents_per_gb_month: number
+  paid_min_cents_month: number
+  paid_storage_included_mb: number
+  paid_period_days: number
+  paid_past_due_grace_days: number
+  snapshot_price_cents: number
+  snapshot_period_days: number
+}
+
+/** The paid-builder price, mirroring the API's formula exactly
+ * (Plan v2 §12 rail 3): EUR 1 per CPU thread (ceil of cpu%/100) +
+ * EUR 1 per GB RAM (ceil), floored at EUR 2/month. The API is the
+ * source of truth at create time; this is for the live quote. */
+export function paidPriceCents(cpuPercent: number, ramMB: number): number {
+  const threads = Math.max(1, Math.ceil(cpuPercent / 100))
+  const ramGB = Math.max(1, Math.ceil(ramMB / 1024))
+  return Math.max(200, threads * 100 + ramGB * 100)
 }
 
 /** A game/app backup archive record (Phase 5). */
@@ -327,7 +388,7 @@ export const api = {
   workloads: () => req<{ workloads: Workload[] }>('GET', '/api/workloads'),
   templates: () => req<{ templates: TemplateInfo[] }>('GET', '/api/templates'),
   vmTemplates: () => req<{ vm_templates: VMTemplateInfo[] }>('GET', '/api/vm-templates'),
-  createWorkload: (b: { name: string; kind: string; cpu_percent: number; ram_mb: number; disk_mb: number; driver?: string; template_id?: string; ci_user?: string; ci_password?: string; ssh_keys?: string }) =>
+  createWorkload: (b: { name: string; kind: string; cpu_percent: number; ram_mb: number; disk_mb: number; driver?: string; template_id?: string; ci_user?: string; ci_password?: string; ssh_keys?: string; paid?: boolean }) =>
     req<Workload>('POST', '/api/workloads', b),
   nodes: () => req<{ nodes: NodeInfo[] }>('GET', '/api/admin/nodes'),
   startWorkload: (id: string) => req<Workload>('POST', `/api/workloads/${id}/start`),
@@ -355,4 +416,16 @@ export const api = {
   linkComplete: (token: string) => req<{ claim: Claim }>('POST', '/api/claims/link/complete', { token }),
   inviteCreate: (username: string) => req<Invite>('POST', '/api/claims/invite', { username }),
   banners: () => req<{ banners: BannerSlot[] }>('GET', '/api/banners'),
+
+  // Phase 7 — money: Funds top-up, paid workloads, paid snapshots.
+  money: () => req<MoneyConfig>('GET', '/api/money'),
+  payments: () => req<{ payments: PaymentInfo[] }>('GET', '/api/payments'),
+  topupFunds: (amount_cents: number) =>
+    req<{ payment: PaymentInfo; warning: string }>('POST', '/api/wallet/topup', { amount_cents }),
+  cancelWorkload: (id: string) => req<Workload>('POST', `/api/workloads/${id}/cancel`),
+  snapshots: (id: string) => req<{ snapshots: SnapshotInfo[]; price_cents_per_month: number }>('GET', `/api/workloads/${id}/snapshots`),
+  createSnapshot: (id: string, name: string, idempotency_key: string) =>
+    req<{ snapshot: SnapshotInfo; idempotent_replay: boolean }>('POST', `/api/workloads/${id}/snapshots`, { name, idempotency_key }),
+  restoreSnapshot: (id: string, snapId: string) => req<SnapshotInfo>('POST', `/api/workloads/${id}/snapshots/${snapId}/restore`),
+  deleteSnapshot: (id: string, snapId: string) => req('DELETE', `/api/workloads/${id}/snapshots/${snapId}`),
 }

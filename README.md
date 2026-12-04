@@ -4,9 +4,9 @@ One brand, one account, one panel, one shared resource pool, one wallet —
 game/app servers, LXC containers and KVM VMs in a single panel, modelled on
 the Zaleris / plugged.host / switched.cloud study (Plan v2).
 
-**Status: Phase 4 built and tested** (Phases 0–3: foundation, Proxmox LXC,
-Postgres, node registry, Docker node agent). See
-[`docs/PHASE4-REPORT.md`](docs/PHASE4-REPORT.md)
+**Status: Phase 5 built and tested** (Phases 0–4: foundation, Proxmox LXC,
+Postgres, node registry, Docker node agent, Proxmox KVM). See
+[`docs/PHASE5-REPORT.md`](docs/PHASE5-REPORT.md)
 (and the earlier phase reports) for exact test evidence, what is real vs
 simulated, and honest limits.
 
@@ -15,7 +15,7 @@ simulated, and honest limits.
 - Starter pool per account: **1 core CPU (100%), 1 GB RAM (1024 MB), 10 GB disk (10240 MB)**
 - Discord link: **+1 GB RAM** while linked
 - Discord boost reward: **500 Tokens** (ledger size used by admin grants)
-- **No surveys anywhere** — earning is sponsored links + ad banners + Discord (Phase 5; not in Phase 1)
+- **No surveys anywhere** — earning is sponsored links + ad banners + Discord (economy phase; not built yet)
 - Limit-crossing / suspicious activity: **automatic 1-hour suspension** of all
   the account's workloads, with audit + standing entries and automatic restore
 
@@ -107,6 +107,24 @@ create flow; template VMIDs (9001/9002) are placeholders the operator must
 match with real templates on their nodes. Like LXC, the KVM path is real
 driver code tested against the in-repo **fake** Proxmox API — **not** yet
 run against a real Proxmox node (owner-side gate).
+
+**Phase 5** adds the capacity & lifecycle automation: a **start queue**
+(create/start at node/platform capacity queues instead of failing; a
+background worker releases in tier-priority order with round-robin
+fairness across accounts, seeded from historical release counts), the
+**limbo idle policy** for game workloads (48h idle → parked, +72h →
+hibernated, +7 days → deleted; every transition audit-logged, countdowns
+in the panel), **backups for game/app workloads** (5 slots per workload;
+the Docker agent tars the workload's data directory via new endpoints,
+the mock records fake archives; containers/VMs are told plainly that
+snapshots are a paid add-on), and the **Runtime clock** (account-wide
+balance, 3 days at signup; containers/VMs burn 1h per hour they exist;
+Tokens top it up — 1 token = 1 day, 2 days at Plus tier and above —
+atomically and idempotently; at zero, VPS workloads stop and restore
+as-left on top-up within the 3-day grace, then are deleted). One
+background **worker** (30 s) runs suspension restore, Runtime
+settlement/grace, limbo and queue release. All of it is tested with a
+fake clock against the fake drivers — no real node behaviour is claimed.
 
 Run an agent (on a node with a Docker daemon on TCP):
 

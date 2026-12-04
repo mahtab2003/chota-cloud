@@ -885,10 +885,19 @@ func (s *Service) ListWorkloads(accountID string) ([]Workload, error) {
 		if err != nil {
 			return nil, err
 		}
-		s.decorateWorkload(w)
 		out = append(out, *w)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Decorate AFTER the rows are drained: decorateWorkload runs its
+	// own queries (queue positions), and the SQLite store allows a
+	// single open connection — decorating inside the loop deadlocks
+	// the request the moment any workload is queued.
+	for i := range out {
+		s.decorateWorkload(&out[i])
+	}
+	return out, nil
 }
 
 func (s *Service) GetWorkload(accountID, id string) (*Workload, error) {

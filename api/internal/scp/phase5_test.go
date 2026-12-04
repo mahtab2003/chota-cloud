@@ -248,6 +248,45 @@ func TestQueueConcurrentStartsRaceForLastSlot(t *testing.T) {
 	}
 }
 
+func TestListWorkloadsWithQueuedDoesNotDeadlock(t *testing.T) {
+	// Regression (found by the Phase 5 screenshot gate): decorating
+	// a queued workload runs a nested query for its queue position;
+	// doing that inside ListWorkloads' rows loop deadlocks the
+	// single-connection SQLite store. The list must return promptly.
+	s, _, _ := newTestService(t)
+	s.MockCapacityRAMMB = 256
+	a := mustAccount(t, s, "lister")
+	b, _ := s.CreateWorkload(a, "blocker", "game", 25, 256, 1024)
+	if _, err := s.StartWorkload(a, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	q, err := s.CreateWorkload(a, "queued", "game", 25, 256, 1024)
+	if err != nil || q.State != "queued" {
+		t.Fatalf("second workload = %q, %v — want queued", q.State, err)
+	}
+	done := make(chan []Workload, 1)
+	go func() {
+		ws, err := s.ListWorkloads(a.ID)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- ws
+	}()
+	select {
+	case ws := <-done:
+		if len(ws) != 2 {
+			t.Fatalf("listed %d workloads, want 2", len(ws))
+		}
+		for _, w := range ws {
+			if w.ID == q.ID && w.QueuePosition != 1 {
+				t.Fatalf("queued workload position = %d, want 1", w.QueuePosition)
+			}
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("ListWorkloads deadlocked with a queued workload present")
+	}
+}
+
 // ---------- limbo ----------
 
 func TestLimboTransitionsAtExactThresholds(t *testing.T) {

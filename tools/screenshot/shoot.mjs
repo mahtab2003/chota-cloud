@@ -41,6 +41,45 @@ for (const w of widths) {
   await page.locator('[data-testid="vm-template-picker"]').selectOption('debian-13')
   await page.waitForTimeout(600)
   await page.screenshot({ path: `${out}/workloads-vm-${w}.png`, fullPage: true })
+  // Phase 5: create a game workload + one backup through the real API
+  // (page context, QA user's own token), then capture the workloads
+  // page with the backups section and the Wallet Runtime card.
+  await page.evaluate(async () => {
+    const token = localStorage.getItem('scp_token')
+    const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
+    const wl = await (
+      await fetch('/api/workloads', {
+        method: 'POST',
+        headers,
+        // driver 'mock' explicitly: the seeded agent node is only
+        // heartbeated (no real agent process behind its endpoint),
+        // so an auto-routed create would fail — the panel offers the
+        // same explicit Mock choice.
+        body: JSON.stringify({ name: 'qa-backup-game', kind: 'game', cpu_percent: 25, ram_mb: 256, disk_mb: 1024, driver: 'mock' }),
+      })
+    ).json()
+    await fetch(`/api/workloads/${wl.id}/backups`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: 'before-upgrade' }),
+    })
+  })
+  await page.goto(base, { waitUntil: 'networkidle' })
+  await page.waitForSelector('.stat-grid', { timeout: 15000 })
+  await page.click(navLabel)
+  await page.waitForSelector('[data-testid="backups-section"]', { timeout: 15000 })
+  await page.waitForSelector('text=before-upgrade', { timeout: 15000 })
+  await page.waitForTimeout(400)
+  await page.screenshot({ path: `${out}/workloads-p5-${w}.png`, fullPage: true })
+  const walletLabel = w <= 639 ? '.bottom-nav button:has-text("Wallet")' : '.nav-item:has-text("Wallet")'
+  await page.click(walletLabel)
+  await page.waitForSelector('[data-testid="runtime-card"]', { timeout: 15000 })
+  await page.waitForTimeout(400)
+  await page.screenshot({ path: `${out}/wallet-${w}.png`, fullPage: true })
+  // Return to the workloads page: the admin re-login below lands
+  // wherever the app left off, and its flow expects Workloads.
+  await page.click(navLabel)
+  await page.waitForSelector('.form-grid select', { timeout: 15000 })
   // Phase 2: admin Nodes page. Log out, log in as the seeded admin,
   // capture the fleet view (nodes are registered via the API beforehand).
   await page.click('button:has-text("Log out")')

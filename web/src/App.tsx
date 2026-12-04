@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, engineLabel, formatRuntime, getToken, setToken, type Account, type BackupInfo, type NodeInfo, type Pool, type RuntimeStatus, type StandingEntry, type Suspension, type TemplateInfo, type VMTemplateInfo, type Workload } from './api'
+import { api, engineLabel, formatRuntime, getToken, setToken, type Account, type BackupInfo, type BannerSlot, type ClaimCentreState, type MembershipStatus, type NodeInfo, type Pool, type RuntimeStatus, type StandingEntry, type StoreItem, type StorePurchase, type Suspension, type TemplateInfo, type VMTemplateInfo, type Workload } from './api'
 import PoolMeters, { Meter } from './components/PoolMeters'
 
-type Page = 'dashboard' | 'workloads' | 'wallet' | 'standing' | 'audit' | 'nodes'
+type Page = 'dashboard' | 'workloads' | 'wallet' | 'membership' | 'store' | 'claims' | 'standing' | 'audit' | 'nodes'
 const NAV: { id: Page; label: string; icon: string }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: '▦' },
   { id: 'workloads', label: 'Workloads', icon: '⬢' },
   { id: 'wallet', label: 'Wallet', icon: '◈' },
+  { id: 'membership', label: 'Membership', icon: '★' },
+  { id: 'store', label: 'Store', icon: '✚' },
+  { id: 'claims', label: 'Claim Centre', icon: '🎁' },
   { id: 'standing', label: 'Standing', icon: '⚖' },
   { id: 'audit', label: 'Activity', icon: '☰' },
 ]
@@ -83,7 +86,8 @@ export default function App() {
           <h1>{nav.find((n) => n.id === page)?.label}</h1>
           <div className="spacer" />
           <span className="user-chip">
-            {account.username} · {account.role}
+            {account.username} · {account.role} · {account.tier ?? 'free'}
+            {account.review_state === 'review' ? ' · under review' : ''}
             {account.discord_linked ? ` · Discord: ${account.discord_username}` : ''}
           </span>
           <button
@@ -101,19 +105,31 @@ export default function App() {
         <main className="content">
           {suspension && (
             <div className="banner" role="alert">
-              <h3>Account suspended</h3>
+              <h3>Account suspended{suspension.level ? ` — level ${suspension.level}` : ''}</h3>
               <p>
                 {suspension.reason} — workloads are suspended. Automatic restore at{' '}
                 {new Date(suspension.ends_at).toLocaleTimeString()} ({countdown}).
+                {suspension.level && suspension.level >= 3
+                  ? ' This suspension is part of an account review and ends only when the review resolves.'
+                  : ' Think this is wrong? See the Standing page for how appeals work.'}
               </p>
+            </div>
+          )}
+          {account.review_state === 'review' && !suspension && (
+            <div className="banner" role="alert">
+              <h3>Account under review</h3>
+              <p>Your account is in the review state of the enforcement ladder. See the Standing page for details and how to appeal.</p>
             </div>
           )}
           {page === 'dashboard' && (
             <Dashboard pool={pool} balances={balances} workloads={workloads} account={account} refresh={refresh} go={setPage} />
           )}
           {page === 'workloads' && <WorkloadsPage workloads={workloads} refresh={refresh} suspended={!!suspension} />}
-          {page === 'wallet' && <WalletPage runtime={runtime} refresh={refresh} />}
-          {page === 'standing' && <StandingPage />}
+          {page === 'wallet' && <WalletPage runtime={runtime} refresh={refresh} go={setPage} />}
+          {page === 'membership' && <MembershipPage refresh={refresh} />}
+          {page === 'store' && <StorePage refresh={refresh} />}
+          {page === 'claims' && <ClaimsPage account={account} refresh={refresh} />}
+          {page === 'standing' && <StandingPage account={account} />}
           {page === 'audit' && <AuditPage />}
           {page === 'nodes' && <NodesPage />}
         </main>
@@ -183,6 +199,32 @@ function AuthScreen({ onAuth }: { onAuth: () => void }) {
   )
 }
 
+/** Phase 6 ad-banner slots (Plan v2 §12): rendered from the panel
+ * config the API serves; the creative provider is a FAKE house-ads
+ * provider until the owner supplies a real ad network. Tiers see
+ * different slots (Premium sees none). */
+export function Banners({ slot }: { slot: string }) {
+  const [slots, setSlots] = useState<BannerSlot[]>([])
+  useEffect(() => {
+    api.banners().then((r) => setSlots(r.banners.filter((b) => b.slot === slot))).catch(() => {})
+  }, [slot])
+  if (slots.length === 0) return null
+  return (
+    <>
+      {slots.map((b) => (
+        <div className="card banner-slot" key={b.slot} data-testid={`banner-${b.slot}`}>
+          <p className="sub" style={{ marginBottom: 4 }}>Sponsored · {b.provider}</p>
+          <h3 style={{ marginTop: 0 }}>{b.headline}</h3>
+          <p className="sub">{b.body}</p>
+          <div className="row-actions">
+            <a className="btn btn-sm" href={b.url}>{b.cta}</a>
+          </div>
+        </div>
+      ))}
+    </>
+  )
+}
+
 function Dashboard({
   pool,
   balances,
@@ -203,6 +245,7 @@ function Dashboard({
   const running = workloads.filter((w) => w.state === 'running').length
   return (
     <>
+      <Banners slot="dashboard" />
       <div className="stat-grid">
         <div className="stat"><div className="k">Workloads</div><div className="v">{workloads.length}</div><div className="s">{running} running</div></div>
         <div className="stat"><div className="k">CPU free</div><div className="v">{pool?.free_cpu_percent ?? '–'}%</div><div className="s">of {pool?.total_cpu_percent ?? '–'}%</div></div>
@@ -321,6 +364,7 @@ export function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Wo
 
   return (
     <>
+      <Banners slot="start" />
       <div className="card">
         <h3>Create workload</h3>
         <p className="sub">Checked against your pool before anything is provisioned. VMs reserve at 2× — on a starter pool a small VM can use the whole pool.</p>
@@ -608,12 +652,14 @@ export function NodesPage() {
   )
 }
 
-function WalletPage({ runtime, refresh }: { runtime: RuntimeStatus | null; refresh: () => void }) {
+function WalletPage({ runtime, refresh, go }: { runtime: RuntimeStatus | null; refresh: () => void; go: (p: Page) => void }) {
   const [data, setData] = useState<{ balances: Record<string, number>; entries: { id: number; currency: string; amount: number; reason: string; created_at: string }[] } | null>(null)
+  const [membership, setMembership] = useState<MembershipStatus | null>(null)
   const [topTokens, setTopTokens] = useState(1)
   const [topMsg, setTopMsg] = useState('')
   useEffect(() => {
     api.wallet().then(setData).catch(() => {})
+    api.membership().then(setMembership).catch(() => {})
   }, [])
   if (!data) return <div className="card">Loading wallet…</div>
   return (
@@ -623,6 +669,20 @@ function WalletPage({ runtime, refresh }: { runtime: RuntimeStatus | null; refre
         <div className="stat"><div className="k">Tokens</div><div className="v">{data.balances.tokens ?? 0}</div><div className="s">runtime & membership</div></div>
         <div className="stat"><div className="k">Funds</div><div className="v">€{((data.balances.funds ?? 0) / 100).toFixed(2)}</div><div className="s">paid workloads</div></div>
       </div>
+      {membership && (
+        <div className="card" data-testid="wallet-membership">
+          <h3>Membership — {membership.tier}</h3>
+          <p className="sub">
+            {membership.tier === 'free'
+              ? 'Free tier. Plus costs 15 tokens / 30 days, Premium 30 tokens / 30 days — bought with tokens on the Membership page.'
+              : `${membership.days_left} day(s) left (renews ${membership.ends_at ? new Date(membership.ends_at).toLocaleDateString() : ''}), paid via ${membership.source}, auto-renew ${membership.auto_renew ? 'on' : 'off'}. At expiry the pool shrinks to the lower tier and oversized workloads are cut to fit.`}
+          </p>
+          <div className="row-actions">
+            <button className="btn" onClick={() => go('membership')}>Open Membership</button>
+            <button className="btn" onClick={() => go('claims')}>Earn tokens</button>
+          </div>
+        </div>
+      )}
       {runtime && (
         <div className="card" data-testid="runtime-card">
           <h3>Runtime — {formatRuntime(runtime.balance_seconds)} left</h3>
@@ -682,26 +742,387 @@ function WalletPage({ runtime, refresh }: { runtime: RuntimeStatus | null; refre
   )
 }
 
-function StandingPage() {
+function StandingPage({ account }: { account: Account }) {
   const [data, setData] = useState<{ standing: StandingEntry[]; active_suspension: Suspension | null } | null>(null)
   useEffect(() => {
     api.standing().then(setData).catch(() => {})
   }, [])
   if (!data) return <div className="card">Loading standing…</div>
+  const sus = data.active_suspension
   return (
-    <div className="card">
-      <h3>Account standing</h3>
-      {data.active_suspension ? (
-        <p className="sub">Currently suspended: {data.active_suspension.reason} (until {new Date(data.active_suspension.ends_at).toLocaleString()})</p>
-      ) : (
-        <p className="sub">All good — no active suspension.</p>
-      )}
-      {data.standing.map((e) => (
-        <p className="sub" key={e.id} style={{ marginTop: 8 }}>
-          <span className="badge">{e.kind}</span> {e.reason} — {new Date(e.created_at).toLocaleString()}
+    <>
+      <div className="card">
+        <h3>Account standing</h3>
+        {account.review_state === 'terminated' ? (
+          <p className="sub"><b>This account is terminated.</b> Termination is the last step of the enforcement ladder and applies to illegal abuse categories.</p>
+        ) : account.review_state === 'review' ? (
+          <p className="sub"><b>This account is under review</b> (enforcement ladder level 3). A human reviews the record before the account is restored or terminated.</p>
+        ) : sus ? (
+          <p className="sub">
+            Currently suspended{sus.level ? ` — level ${sus.level}` : ''}: {sus.reason} (until {new Date(sus.ends_at).toLocaleString()})
+          </p>
+        ) : (
+          <p className="sub">All good — no active suspension.</p>
+        )}
+        <p className="sub" style={{ marginTop: 8 }}>
+          <b>How enforcement works:</b> level 1 is a 1-hour suspension (limit-crossing or suspicious activity). A repeat
+          offence within 30 days is level 2 — 24 hours. A third is level 3 — account review. Illegal abuse categories
+          skip straight to termination. Claim fraud (replayed, expired or forged claim tokens) and repeated
+          over-allocation attempts count as signals toward the ladder.
         </p>
-      ))}
-    </div>
+        <p className="sub" style={{ marginTop: 8 }}>
+          <b>Appeals:</b> if you believe a suspension, cut or reversal on this page is wrong, open a support ticket
+          quoting the entry below — ticket creation arrives with the support phase; until then, appeals are handled by
+          an admin reviewing this exact record. Nothing here is hidden from you: this is the same record the admins see.
+        </p>
+      </div>
+      <div className="card">
+        <h3>Record</h3>
+        {data.standing.length === 0 && <p className="sub">No entries — clean record.</p>}
+        {data.standing.map((e) => (
+          <p className="sub" key={e.id} style={{ marginTop: 8 }}>
+            <span className="badge">{e.kind}</span> {e.reason} — {new Date(e.created_at).toLocaleString()}
+          </p>
+        ))}
+      </div>
+    </>
+  )
+}
+
+// ---------- Phase 6 pages ----------
+
+const TIER_CARDS: { tier: string; name: string; blurb: string }[] = [
+  { tier: 'plus', name: 'Plus', blurb: '+50% CPU, +512 MB RAM, +5 GB disk while active. Runtime: 1 token = 2 days. Fewer ads.' },
+  { tier: 'premium', name: 'Premium', blurb: '+100% CPU, +1 GB RAM, +10 GB disk while active. Runtime: 1 token = 2 days. No ads, first in the start queue.' },
+]
+
+export function MembershipPage({ refresh }: { refresh: () => void }) {
+  const [st, setSt] = useState<MembershipStatus | null>(null)
+  const [msg, setMsg] = useState('')
+  const [checkout, setCheckout] = useState<{ checkout_ref: string; amount_eur_cents: number; provider: string; warning: string } | null>(null)
+  const load = useCallback(() => {
+    api.membership().then(setSt).catch(() => {})
+  }, [])
+  useEffect(load, [load])
+  if (!st) return <div className="card">Loading membership…</div>
+  const buy = async (tier: string) => {
+    setMsg('')
+    try {
+      const r = await api.membershipBuy(tier, st.auto_renew, `web-mem-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+      setSt(r.membership)
+      setMsg(r.idempotent_replay ? 'That purchase was already applied.' : `${tier} active for 30 days.`)
+      refresh()
+    } catch (ex) {
+      setMsg(ex instanceof Error ? ex.message : 'purchase failed')
+    }
+  }
+  return (
+    <>
+      <div className="card" data-testid="membership-current">
+        <h3>Current plan — {st.tier}</h3>
+        <p className="sub">
+          {st.tier === 'free'
+            ? 'Free tier: starter pool only (1 core / 1 GB RAM / 10 GB disk, plus Discord and Store bonuses).'
+            : `Paid via ${st.source}. ${st.days_left} day(s) left${st.ends_at ? ` — ends ${new Date(st.ends_at).toLocaleString()}` : ''}. Auto-renew is ${st.auto_renew ? 'ON' : 'OFF'}. Buying again stacks 30 more days.`}
+        </p>
+        {st.tier !== 'free' && (
+          <div className="row-actions">
+            <button
+              className="btn"
+              onClick={async () => {
+                const r = await api.membershipAutoRenew(!st.auto_renew)
+                setSt(r)
+                setMsg(`Auto-renew ${!st.auto_renew ? 'enabled' : 'disabled'}.`)
+              }}
+            >
+              Turn auto-renew {st.auto_renew ? 'off' : 'on'}
+            </button>
+          </div>
+        )}
+        <p className="sub" style={{ marginTop: 8 }}>
+          When a membership expires (or a renewal can't be paid), the pool shrinks to the lower tier and workloads
+          above the new allowance are cut evenly toward the floors (25% CPU / 512 MB RAM / 1 GB disk) — never deleted
+          for this. Every cut is on your Standing record.
+        </p>
+      </div>
+      <div className="stat-grid">
+        {TIER_CARDS.map((c) => (
+          <div className="card" key={c.tier} data-testid={`tier-${c.tier}`}>
+            <h3>{c.name}</h3>
+            <p className="sub">{c.blurb}</p>
+            <p className="sub" style={{ marginTop: 6 }}>
+              <b>{c.tier === 'plus' ? 15 : 30} tokens</b> / 30 days · or €{c.tier === 'plus' ? '3' : '5'}/month cash
+            </p>
+            <div className="row-actions" style={{ marginTop: 8 }}>
+              <button className="btn btn-primary" onClick={() => buy(c.tier)}>
+                Buy {c.name} with tokens
+              </button>
+              <button
+                className="btn"
+                onClick={async () => {
+                  try {
+                    setCheckout(await api.membershipCheckout(c.tier))
+                  } catch (ex) {
+                    setMsg(ex instanceof Error ? ex.message : 'checkout failed')
+                  }
+                }}
+              >
+                Pay cash (fake provider)
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+      {checkout && (
+        <div className="card" data-testid="cash-checkout">
+          <h3>Cash checkout — FAKE provider</h3>
+          <p className="sub">
+            {checkout.warning} Amount: €{(checkout.amount_eur_cents / 100).toFixed(2)} · ref {checkout.checkout_ref} ·
+            provider “{checkout.provider}”. No real payment account exists yet — the owner connects Stripe in a later phase.
+          </p>
+        </div>
+      )}
+      {msg && <p className="sub" role="status">{msg}</p>}
+    </>
+  )
+}
+
+export function StorePage({ refresh }: { refresh: () => void }) {
+  const [items, setItems] = useState<StoreItem[]>([])
+  const [history, setHistory] = useState<StorePurchase[]>([])
+  const [pool, setPoolState] = useState<Pool | null>(null)
+  const [msg, setMsg] = useState('')
+  const load = useCallback(() => {
+    api.store().then((r) => {
+      setItems(r.items)
+      setHistory(r.history)
+      setPoolState(r.pool)
+    }).catch(() => {})
+  }, [])
+  useEffect(load, [load])
+  const buy = async (item: StoreItem) => {
+    setMsg('')
+    try {
+      const r = await api.storeBuy(item.id, `web-store-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+      setMsg(r.idempotent_replay ? 'That purchase was already applied.' : `Bought ${item.name} for ${r.purchase.price_credits} credits — it is in your pool now, permanently.`)
+      load()
+      refresh()
+    } catch (ex) {
+      setMsg(ex instanceof Error ? ex.message : 'purchase failed')
+    }
+  }
+  return (
+    <>
+      <div className="card">
+        <h3>Resource Store — permanent pool upgrades</h3>
+        <p className="sub">
+          Bought with Credits, kept forever, added to the same pool everything draws from. Each repeat purchase of
+          the same item costs +10% more (rounded up), and every item has a purchase cap. The spend and the pool
+          increase happen in one transaction — if the spend fails, nothing is added.
+          {pool && <> Your pool now includes +{pool.store_cpu_percent ?? 0}% CPU, +{pool.store_ram_mb ?? 0} MB RAM, +{pool.store_disk_mb ?? 0} MB disk from the Store.</>}
+        </p>
+      </div>
+      <div className="stat-grid">
+        {items.map((it) => (
+          <div className="card" key={it.id} data-testid={`store-${it.id}`}>
+            <h3>{it.name}</h3>
+            <p className="sub">{it.description}</p>
+            <p className="sub" style={{ marginTop: 6 }}>
+              Owned: {it.purchased} / {it.cap}
+              {it.at_cap ? ' — cap reached' : <> · next purchase: <b>{it.next_price_credits} credits</b>{it.purchased > 0 && <> (price rises +10% per purchase)</>}</>}
+            </p>
+            <div className="row-actions" style={{ marginTop: 8 }}>
+              <button className="btn btn-primary" disabled={it.at_cap} onClick={() => buy(it)}>
+                {it.at_cap ? 'Cap reached' : `Buy for ${it.next_price_credits} credits`}
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+      {msg && <p className="sub" role="status">{msg}</p>}
+      <div className="card">
+        <h3>Purchase history</h3>
+        {history.length === 0 ? (
+          <p className="sub">No purchases yet.</p>
+        ) : (
+          <table className="table">
+            <thead><tr><th>When</th><th>Item</th><th>Purchase #</th><th>Price</th></tr></thead>
+            <tbody>
+              {history.map((p) => (
+                <tr key={p.id}>
+                  <td>{new Date(p.created_at).toLocaleString()}</td>
+                  <td>{p.item_name}</td>
+                  <td>{p.step + 1}</td>
+                  <td>{p.price_credits} credits</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </>
+  )
+}
+
+export function ClaimsPage({ account, refresh }: { account: Account; refresh: () => void }) {
+  const [st, setSt] = useState<ClaimCentreState | null>(null)
+  const [msg, setMsg] = useState('')
+  const [link, setLink] = useState<{ token: string; destination: string; note: string } | null>(null)
+  const [inviteName, setInviteName] = useState('')
+  const load = useCallback(() => {
+    api.claims().then(setSt).catch(() => {})
+  }, [])
+  useEffect(load, [load])
+  if (!st) return <div className="card">Loading claim centre…</div>
+  return (
+    <>
+      <div className="card" data-testid="claim-daily">
+        <h3>Daily claim — 1 token a day</h3>
+        <p className="sub">
+          {st.daily_claimed_today
+            ? `Claimed for today. Current streak: ${st.daily_streak} day(s) — every 7th day pays a +5 token streak bonus.`
+            : `Not claimed yet today. Streak: ${st.daily_streak} day(s) — every 7th consecutive day pays a +5 token bonus.`}
+        </p>
+        <div className="row-actions" style={{ marginTop: 8 }}>
+          <button
+            className="btn btn-primary"
+            disabled={st.daily_claimed_today}
+            onClick={async () => {
+              try {
+                const r = await api.claimDaily()
+                setMsg(r.idempotent_replay
+                  ? 'Already claimed today — claiming twice never pays twice.'
+                  : `Claimed ${r.daily.amount} token${r.daily.bonus ? ` + ${r.daily.bonus} streak bonus` : ''} (streak ${r.daily.streak}).`)
+                load()
+                refresh()
+              } catch (ex) {
+                setMsg(ex instanceof Error ? ex.message : 'claim failed')
+              }
+            }}
+          >
+            {st.daily_claimed_today ? 'Claimed today' : 'Claim 1 token'}
+          </button>
+        </div>
+      </div>
+
+      <div className="card" data-testid="claim-links">
+        <h3>Sponsored links — 1 token each</h3>
+        <p className="sub">
+          {st.links_completed_today} of {st.links_cap} completed today ({st.links_remaining_today} left). Each link
+          issues a single-use verification token; the token pays once, after a real visit — replayed, expired or
+          forged tokens pay nothing and count as fraud signals on your standing record. (Provider: FAKE dev provider
+          until the owner connects the real link network. No surveys — ever.)
+        </p>
+        <div className="row-actions" style={{ marginTop: 8 }}>
+          <button
+            className="btn btn-primary"
+            disabled={st.links_remaining_today <= 0}
+            onClick={async () => {
+              try {
+                setLink(await api.linkStart())
+                setMsg('Link issued — open it, wait on the page, then complete the claim.')
+              } catch (ex) {
+                setMsg(ex instanceof Error ? ex.message : 'could not start a link claim')
+              }
+            }}
+          >
+            Start a sponsored link
+          </button>
+        </div>
+        {link && (
+          <div style={{ marginTop: 10 }}>
+            <p className="sub">
+              Destination (fake provider): {link.destination}. {link.note}
+            </p>
+            <div className="row-actions">
+              <button
+                className="btn"
+                onClick={async () => {
+                  try {
+                    const r = await api.linkComplete(link.token)
+                    setMsg(`Link verified — ${r.claim.amount} token paid.`)
+                    setLink(null)
+                    load()
+                    refresh()
+                  } catch (ex) {
+                    setMsg(ex instanceof Error ? ex.message : 'verification failed')
+                  }
+                }}
+              >
+                I visited it — complete claim
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="card" data-testid="claim-boost">
+        <h3>Discord — link & server boost</h3>
+        <p className="sub">
+          {st.discord_linked
+            ? `Discord linked (${account.discord_username}) — +${st.discord_bonus_ram_mb} MB RAM is in your pool.`
+            : 'Discord is not linked — link it on the Dashboard for +1 GB RAM.'}{' '}
+          Boosting the Discord server pays <b>{st.boost_tokens} tokens</b> per boost, registered by the Discord bot
+          (signed bot endpoint — there is no button here because only the bot can see a boost). If a boost ends
+          within 14 days, the 500 tokens are reversed.
+          {st.boost_claimed ? ' A boost reward is currently active on this account.' : ''}
+        </p>
+      </div>
+
+      <div className="card" data-testid="claim-invites">
+        <h3>Invites — 25 credits per friend who stays</h3>
+        <p className="sub">
+          Invite a registered user by username. The 25 credits pay out after they have been here 7 days (the hold
+          stops invite farming); if the invite turns out to be an alt or a merged account, the payout is reversed.
+        </p>
+        <div className="row-actions" style={{ marginTop: 8 }}>
+          <input className="input" style={{ maxWidth: 240 }} placeholder="Their username" value={inviteName} onChange={(e) => setInviteName(e.target.value)} />
+          <button
+            className="btn"
+            onClick={async () => {
+              try {
+                await api.inviteCreate(inviteName)
+                setMsg(`Invite recorded for ${inviteName} — payout after the 7-day hold.`)
+                setInviteName('')
+                load()
+              } catch (ex) {
+                setMsg(ex instanceof Error ? ex.message : 'invite failed')
+              }
+            }}
+          >
+            Record invite
+          </button>
+        </div>
+        {st.invites.length > 0 && (
+          <p className="sub" style={{ marginTop: 8 }}>
+            Your invites: {st.invites.map((i) => `${i.state} (pays ${i.payout_credits} credits ${i.state === 'pending' ? `after ${new Date(i.hold_until).toLocaleDateString()}` : ''})`).join(' · ')}
+          </p>
+        )}
+      </div>
+
+      {msg && <p className="sub" role="status">{msg}</p>}
+
+      <div className="card">
+        <h3>Recent claims</h3>
+        {st.recent_claims.length === 0 ? (
+          <p className="sub">No claims yet.</p>
+        ) : (
+          <table className="table">
+            <thead><tr><th>When</th><th>Kind</th><th>Amount</th><th>State</th></tr></thead>
+            <tbody>
+              {st.recent_claims.map((cl) => (
+                <tr key={cl.id}>
+                  <td>{new Date(cl.created_at).toLocaleString()}</td>
+                  <td>{cl.kind}</td>
+                  <td className={cl.amount >= 0 ? 'pos' : 'neg'}>{cl.amount >= 0 ? '+' : ''}{cl.amount} {cl.currency}</td>
+                  <td>{cl.state}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </>
   )
 }
 

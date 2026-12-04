@@ -42,7 +42,7 @@ describe('App shell', () => {
   it('renders the dashboard with live pool meters after session restore', async () => {
     render(<App />)
     expect(await screen.findByTestId('pool-meters')).toBeTruthy()
-    expect(await screen.findByText('qa · user')).toBeTruthy()
+    expect(await screen.findByText('qa · user · free')).toBeTruthy()
     expect(screen.getByText('Your pool')).toBeTruthy()
   })
 

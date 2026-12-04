@@ -4,6 +4,12 @@ export interface Account {
   role: string
   discord_username?: string
   discord_linked: boolean
+  /** Phase 6: real membership tier + enforcement review state. */
+  tier?: string
+  membership_source?: string
+  membership_ends_at?: string
+  membership_auto_renew?: boolean
+  review_state?: string
   created_at: string
 }
 
@@ -18,6 +24,13 @@ export interface Pool {
   free_ram_mb: number
   free_disk_mb: number
   discord_bonus_ram_mb: number
+  /** Phase 6: where the total comes from. */
+  store_cpu_percent?: number
+  store_ram_mb?: number
+  store_disk_mb?: number
+  tier_cpu_percent?: number
+  tier_ram_mb?: number
+  tier_disk_mb?: number
 }
 
 export interface Suspension {
@@ -25,6 +38,104 @@ export interface Suspension {
   reason: string
   started_at: string
   ends_at: string
+  /** Phase 6: enforcement ladder level (1 = 1 hour, 2 = 24 hours,
+   * 3 = account review, 4 = termination). */
+  level?: number
+}
+
+/** Phase 6: real membership state (Plan v2 §11, §14). */
+export interface MembershipStatus {
+  tier: string
+  source: string
+  starts_at?: string
+  ends_at?: string
+  auto_renew: boolean
+  price_tokens: number
+  cash_price_cents: number
+  days_left: number
+}
+
+/** Phase 6: one Resource Store catalogue row (Plan v2 §11). */
+export interface StoreItem {
+  id: string
+  name: string
+  description: string
+  cpu_percent: number
+  ram_mb: number
+  disk_mb: number
+  base_price_credits: number
+  purchased: number
+  cap: number
+  current_price_credits: number
+  next_price_credits: number
+  at_cap: boolean
+}
+
+export interface StorePurchase {
+  id: string
+  item_id: string
+  item_name: string
+  step: number
+  price_credits: number
+  cpu_percent: number
+  ram_mb: number
+  disk_mb: number
+  created_at: string
+}
+
+/** Phase 6: one claim-centre claim (daily, link, boost, invite…). */
+export interface Claim {
+  id: string
+  kind: string
+  currency: string
+  amount: number
+  state: string
+  detail: string
+  created_at: string
+}
+
+export interface DailyClaimResult {
+  amount: number
+  bonus: number
+  streak: number
+  claim: Claim
+}
+
+export interface Invite {
+  id: string
+  inviter_id: string
+  invited_id: string
+  state: string
+  payout_credits: number
+  hold_until: string
+  created_at: string
+}
+
+/** Phase 6: the claim centre read model (Plan v2 §12). */
+export interface ClaimCentreState {
+  daily_claimed_today: boolean
+  daily_streak: number
+  links_completed_today: number
+  links_cap: number
+  links_remaining_today: number
+  boost_tokens: number
+  boost_claimed: boolean
+  discord_linked: boolean
+  discord_bonus_ram_mb: number
+  invites: Invite[]
+  recent_claims: Claim[]
+}
+
+/** Phase 6: an ad-banner slot rendered from panel config (Plan v2
+ * §12). The provider is a FAKE house-ads provider until the owner
+ * supplies a real ad network. */
+export interface BannerSlot {
+  slot: string
+  provider: string
+  headline: string
+  body: string
+  cta: string
+  url: string
 }
 
 export interface Workload {
@@ -230,4 +341,23 @@ export const api = {
   wallet: () => req<{ balances: Record<string, number>; entries: LedgerEntry[] }>('GET', '/api/wallet'),
   standing: () => req<{ standing: StandingEntry[]; active_suspension: Suspension | null }>('GET', '/api/standing'),
   audit: () => req<{ audit: { id: number; action: string; detail: string; created_at: string }[] }>('GET', '/api/audit'),
+
+  // Phase 6 — memberships, Resource Store, claim centre, banners.
+  membership: () => req<MembershipStatus>('GET', '/api/membership'),
+  membershipBuy: (tier: string, auto_renew: boolean, idempotency_key: string) =>
+    req<{ membership: MembershipStatus; idempotent_replay: boolean }>('POST', '/api/membership/buy', { tier, auto_renew, idempotency_key }),
+  membershipAutoRenew: (enabled: boolean) =>
+    req<MembershipStatus>('POST', '/api/membership/auto-renew', { enabled }),
+  membershipCheckout: (tier: string) =>
+    req<{ checkout_ref: string; amount_eur_cents: number; provider: string; warning: string }>('POST', '/api/membership/checkout', { tier }),
+  store: () => req<{ items: StoreItem[]; history: StorePurchase[]; pool: Pool }>('GET', '/api/store'),
+  storeBuy: (item_id: string, idempotency_key: string) =>
+    req<{ purchase: StorePurchase; idempotent_replay: boolean }>('POST', '/api/store/buy', { item_id, idempotency_key }),
+  claims: () => req<ClaimCentreState>('GET', '/api/claims'),
+  claimDaily: () => req<{ daily: DailyClaimResult; idempotent_replay: boolean }>('POST', '/api/claims/daily'),
+  linkStart: () =>
+    req<{ token: string; destination: string; expires_at: string; note: string }>('POST', '/api/claims/link/start'),
+  linkComplete: (token: string) => req<{ claim: Claim }>('POST', '/api/claims/link/complete', { token }),
+  inviteCreate: (username: string) => req<Invite>('POST', '/api/claims/invite', { username }),
+  banners: () => req<{ banners: BannerSlot[] }>('GET', '/api/banners'),
 }

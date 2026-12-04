@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, engineLabel, getToken, setToken, type Account, type NodeInfo, type Pool, type StandingEntry, type Suspension, type Workload } from './api'
+import { api, engineLabel, getToken, setToken, type Account, type NodeInfo, type Pool, type StandingEntry, type Suspension, type TemplateInfo, type Workload } from './api'
 import PoolMeters, { Meter } from './components/PoolMeters'
 
 type Page = 'dashboard' | 'workloads' | 'wallet' | 'standing' | 'audit' | 'nodes'
@@ -263,7 +263,7 @@ function Dashboard({
   )
 }
 
-function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Workload[]; refresh: () => void; suspended: boolean }) {
+export function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Workload[]; refresh: () => void; suspended: boolean }) {
   const [name, setName] = useState('')
   const [kind, setKind] = useState('container')
   const [driver, setDriver] = useState('auto')
@@ -271,6 +271,22 @@ function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Workload[
   const [ram, setRam] = useState(256)
   const [disk, setDisk] = useState(1024)
   const [err, setErr] = useState('')
+  // Phase 3: game/app template catalogue + picker.
+  const [templates, setTemplates] = useState<TemplateInfo[]>([])
+  const [templateId, setTemplateId] = useState('')
+  useEffect(() => {
+    api.templates().then((r) => setTemplates(r.templates)).catch(() => {})
+  }, [])
+  const template = templates.find((t) => t.id === templateId)
+  const pickTemplate = (id: string) => {
+    setTemplateId(id)
+    const t = templates.find((x) => x.id === id)
+    if (t) {
+      setCpu(t.default_cpu_percent)
+      setRam(t.default_ram_mb)
+      setDisk(t.default_disk_mb)
+    }
+  }
 
   const act = async (fn: () => Promise<unknown>) => {
     setErr('')
@@ -305,15 +321,45 @@ function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Workload[
               </select>
             </label>
           )}
+          {kind === 'game' && (
+            <>
+              <label className="field">Template
+                <select className="select" value={templateId} onChange={(e) => pickTemplate(e.target.value)} data-testid="template-picker">
+                  <option value="">No template — custom size</option>
+                  {templates.map((t) => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">Engine
+                <select className="select" value={driver} onChange={(e) => setDriver(e.target.value)}>
+                  <option value="auto">Auto — Docker agent when a node is online, otherwise Mock</option>
+                  <option value="mock">Mock driver (dev)</option>
+                  <option value="agent">Docker agent (needs an online node)</option>
+                </select>
+              </label>
+            </>
+          )}
           <label className="field">CPU %<input className="input" type="number" value={cpu} onChange={(e) => setCpu(Number(e.target.value))} /></label>
           <label className="field">RAM MB<input className="input" type="number" value={ram} onChange={(e) => setRam(Number(e.target.value))} /></label>
           <label className="field">Disk MB<input className="input" type="number" value={disk} onChange={(e) => setDisk(Number(e.target.value))} /></label>
         </div>
+        {kind === 'game' && template && (
+          <p className="sub" style={{ marginTop: 8 }}>
+            {template.description} Image <b>{template.image}</b> · container port(s) {template.container_ports.join(', ')}{' '}
+            (host ports are allocated for you) · minimum {template.min_cpu_percent}% CPU · {template.min_ram_mb} MB RAM ·{' '}
+            {template.min_disk_mb} MB disk. Sizes above were set to the template defaults.
+          </p>
+        )}
         {err && <div className="error">{err}</div>}
         <button
           className="btn btn-primary"
           disabled={suspended}
-          onClick={() => act(() => api.createWorkload({ name, kind, cpu_percent: cpu, ram_mb: ram, disk_mb: disk, driver: kind === 'container' && driver !== 'auto' ? driver : undefined }))}
+          onClick={() => act(() => api.createWorkload({
+            name, kind, cpu_percent: cpu, ram_mb: ram, disk_mb: disk,
+            driver: (kind === 'container' || kind === 'game') && driver !== 'auto' ? driver : undefined,
+            template_id: kind === 'game' && templateId ? templateId : undefined,
+          }))}
         >
           Create
         </button>
@@ -332,6 +378,12 @@ function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Workload[
               <span className="badge">{engineLabel(w)}</span>
               {w.provider_id ? ` · ${w.provider_id}` : ''}
             </p>
+            {w.template_id && (
+              <p className="sub">
+                Template {w.template_id} · {w.image}
+                {w.ports && w.ports.length > 0 ? ` · host port(s) ${w.ports.join(', ')}` : ''}
+              </p>
+            )}
             <div className="row-actions">
               <button className="btn btn-sm" disabled={w.state !== 'stopped'} onClick={() => act(() => api.startWorkload(w.id))}>Start</button>
               <button className="btn btn-sm" disabled={w.state !== 'running'} onClick={() => act(() => api.stopWorkload(w.id))}>Stop</button>
@@ -361,8 +413,8 @@ export function NodesPage() {
         <h3>Fleet nodes</h3>
         <p className="sub">
           Nodes are registered by an admin via the API and report usage by heartbeat. A node is “online” while its
-          heartbeat is fresh. Containers are placed on an online Proxmox node automatically; with no node online
-          they use the mock driver.
+          heartbeat is fresh. Containers are placed on an online Proxmox node and game/app workloads on an online
+          Docker agent node automatically; with no node online they use the mock driver.
         </p>
       </div>
       <div className="cards">
@@ -371,10 +423,14 @@ export function NodesPage() {
             <h3>
               {n.name}{' '}
               <span className={`badge ${n.status === 'online' ? 'running' : 'stopped'}`}>{n.status}</span>{' '}
-              <span className="badge">{n.driver === 'proxmox' ? 'Proxmox VE' : 'Mock'}</span>
+              <span className="badge">{n.driver === 'proxmox' ? 'Proxmox VE' : n.driver === 'agent' ? 'Docker agent' : 'Mock'}</span>
             </h3>
             <p className="sub">
-              {n.driver === 'proxmox' ? `${n.endpoint ?? ''} · node ${n.pve_node ?? ''}` : 'in-process dev driver'} ·{' '}
+              {n.driver === 'proxmox'
+                ? `${n.endpoint ?? ''} · node ${n.pve_node ?? ''}`
+                : n.driver === 'agent'
+                  ? `${n.endpoint ?? ''} · Docker node agent`
+                  : 'in-process dev driver'} ·{' '}
               {n.running_count} running · last heartbeat{' '}
               {n.last_heartbeat_at ? new Date(n.last_heartbeat_at).toLocaleTimeString() : 'never'}
             </p>

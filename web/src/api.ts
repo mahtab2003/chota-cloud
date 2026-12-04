@@ -36,15 +36,37 @@ export interface Workload {
   disk_mb: number
   state: string
   provider_id?: string
-  /** Which provisioner created it: 'mock' | 'proxmox' (Phase 2). */
+  /** Which provisioner created it: 'mock' | 'proxmox' | 'agent'. */
   driver?: string
   node_id?: string
+  /** Phase 3: template provenance for game/app workloads. */
+  template_id?: string
+  image?: string
+  ports?: number[]
   created_at: string
 }
 
 /** Human label for the engine a workload runs on. */
 export function engineLabel(w: Workload): string {
-  return w.driver === 'proxmox' ? 'Proxmox LXC' : 'Mock driver'
+  if (w.driver === 'proxmox') return 'Proxmox LXC'
+  if (w.driver === 'agent') return 'Docker agent'
+  return 'Mock driver'
+}
+
+/** A game/app starter template (Phase 3 catalogue, served by the API). */
+export interface TemplateInfo {
+  id: string
+  name: string
+  description: string
+  image: string
+  container_ports: number[]
+  env: Record<string, string>
+  min_cpu_percent: number
+  min_ram_mb: number
+  min_disk_mb: number
+  default_cpu_percent: number
+  default_ram_mb: number
+  default_disk_mb: number
 }
 
 export interface NodeInfo {
@@ -118,7 +140,8 @@ export const api = {
     req<Account>('POST', '/api/accounts/me/discord/link', { discord_username }),
   unlinkDiscord: () => req<Account>('POST', '/api/accounts/me/discord/unlink'),
   workloads: () => req<{ workloads: Workload[] }>('GET', '/api/workloads'),
-  createWorkload: (b: { name: string; kind: string; cpu_percent: number; ram_mb: number; disk_mb: number; driver?: string }) =>
+  templates: () => req<{ templates: TemplateInfo[] }>('GET', '/api/templates'),
+  createWorkload: (b: { name: string; kind: string; cpu_percent: number; ram_mb: number; disk_mb: number; driver?: string; template_id?: string }) =>
     req<Workload>('POST', '/api/workloads', b),
   nodes: () => req<{ nodes: NodeInfo[] }>('GET', '/api/admin/nodes'),
   startWorkload: (id: string) => req<Workload>('POST', `/api/workloads/${id}/start`),

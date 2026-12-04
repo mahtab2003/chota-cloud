@@ -1,0 +1,724 @@
+package scp
+
+import (
+	crand "crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/argon2"
+)
+
+var (
+	ErrUnauthorized       = errors.New("unauthorized")
+	ErrForbidden          = errors.New("forbidden")
+	ErrNotFound           = errors.New("not found")
+	ErrValidation         = errors.New("validation error")
+	ErrInsufficientFunds  = errors.New("insufficient funds")
+	ErrSuspended          = errors.New("account suspended")
+	ErrOverAllocation     = errors.New("pool over-allocation")
+	ErrDuplicateUsername  = errors.New("username taken")
+	ErrInvalidCredentials = errors.New("invalid credentials")
+)
+
+// OverAllocError carries which pool dimension failed.
+type OverAllocError struct{ Dimension string }
+
+func (e *OverAllocError) Error() string { return "pool over-allocation on " + e.Dimension }
+func (e *OverAllocError) Is(target error) bool {
+	return target == ErrOverAllocation
+}
+
+type Service struct {
+	store *Store
+	prov  Provisioner
+	clock Clock
+	// SuspensionDuration is DECIDED at exactly 1 hour in production;
+	// injectable so tests can use a fake clock instead of waiting.
+	SuspensionDuration time.Duration
+	// writeMu serialises pool + ledger mutations (the plan's per-account
+	// lock; a single platform-wide lock is the conservative Phase 1 form).
+	writeMu sync.Mutex
+}
+
+func NewService(store *Store, prov Provisioner, clock Clock) *Service {
+	return &Service{store: store, prov: prov, clock: clock, SuspensionDuration: time.Hour}
+}
+
+// ---------- password hashing (argon2id, Plan §6 RECOMMENDED) ----------
+
+func hashPassword(pw string) (string, error) {
+	salt := make([]byte, 16)
+	if _, err := crand.Read(salt); err != nil {
+		return "", err
+	}
+	h := argon2.IDKey([]byte(pw), salt, 1, 64*1024, 4, 32)
+	return hex.EncodeToString(salt) + "$" + hex.EncodeToString(h), nil
+}
+
+func checkPassword(pw, stored string) bool {
+	parts := strings.Split(stored, "$")
+	if len(parts) != 2 {
+		return false
+	}
+	salt, err1 := hex.DecodeString(parts[0])
+	want, err2 := hex.DecodeString(parts[1])
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	got := argon2.IDKey([]byte(pw), salt, 1, 64*1024, 4, 32)
+	return hex.EncodeToString(got) == hex.EncodeToString(want)
+}
+
+// ---------- audit ----------
+
+func (s *Service) audit(accountID, actorID, action, detail string) {
+	_, _ = s.store.db.Exec(
+		`INSERT INTO audit_log(account_id, actor_id, action, detail, created_at) VALUES(?,?,?,?,?)`,
+		accountID, actorID, action, detail, fmtT(s.clock.Now()))
+}
+
+func (s *Service) AuditFor(accountID string, limit int) ([]AuditEntry, error) {
+	rows, err := s.store.db.Query(
+		`SELECT id, account_id, actor_id, action, detail, created_at FROM audit_log WHERE account_id=? ORDER BY id DESC LIMIT ?`,
+		accountID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AuditEntry
+	for rows.Next() {
+		var e AuditEntry
+		var ca string
+		if err := rows.Scan(&e.ID, &e.AccountID, &e.ActorID, &e.Action, &e.Detail, &ca); err != nil {
+			return nil, err
+		}
+		e.CreatedAt = parseT(ca)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ---------- accounts & auth ----------
+
+func validUsername(u string) bool {
+	if len(u) < 3 || len(u) > 32 {
+		return false
+	}
+	for _, r := range u {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) CreateAccount(username, password, role string) (*Account, error) {
+	if !validUsername(username) {
+		return nil, fmt.Errorf("%w: username must be 3-32 chars [a-zA-Z0-9_-]", ErrValidation)
+	}
+	if len(password) < 8 || len(password) > 128 {
+		return nil, fmt.Errorf("%w: password must be 8-128 chars", ErrValidation)
+	}
+	if role == "" {
+		role = "user"
+	}
+	hash, err := hashPassword(password)
+	if err != nil {
+		return nil, err
+	}
+	a := &Account{ID: newID(), Username: username, Role: role, CreatedAt: s.clock.Now(), passwordHash: hash}
+	_, err = s.store.db.Exec(
+		`INSERT INTO accounts(id, username, password_hash, role, discord_username, created_at) VALUES(?,?,?,?,?,?)`,
+		a.ID, a.Username, hash, a.Role, "", fmtT(a.CreatedAt))
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return nil, ErrDuplicateUsername
+		}
+		return nil, err
+	}
+	s.audit(a.ID, a.ID, "account.register", "starter pool granted: cpu=100% ram=1024MB disk=10240MB (DECIDED)")
+	return a, nil
+}
+
+func (s *Service) accountByUsername(username string) (*Account, error) {
+	row := s.store.db.QueryRow(
+		`SELECT id, username, password_hash, role, discord_username, created_at FROM accounts WHERE username=?`, username)
+	return scanAccount(row)
+}
+
+func (s *Service) AccountByID(id string) (*Account, error) {
+	row := s.store.db.QueryRow(
+		`SELECT id, username, password_hash, role, discord_username, created_at FROM accounts WHERE id=?`, id)
+	return scanAccount(row)
+}
+
+type scanner interface{ Scan(dest ...any) error }
+
+func scanAccount(r scanner) (*Account, error) {
+	var a Account
+	var du, ca string
+	if err := r.Scan(&a.ID, &a.Username, &a.passwordHash, &a.Role, &du, &ca); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	a.DiscordUsername = du
+	a.DiscordLinked = du != ""
+	a.CreatedAt = parseT(ca)
+	return &a, nil
+}
+
+// Login verifies credentials and returns an opaque session token.
+// The raw token is returned once; only its SHA-256 hash is stored.
+// Transport choice (documented in README): Authorization: Bearer <token>.
+func (s *Service) Login(username, password string) (string, *Account, error) {
+	a, err := s.accountByUsername(username)
+	if err != nil || !checkPassword(password, a.passwordHash) {
+		if a != nil {
+			s.audit(a.ID, a.ID, "auth.login_failed", "")
+		}
+		return "", nil, ErrInvalidCredentials
+	}
+	raw := newID() + newID()
+	sum := sha256.Sum256([]byte(raw))
+	now := s.clock.Now()
+	_, err = s.store.db.Exec(
+		`INSERT INTO sessions(token_hash, account_id, created_at, expires_at) VALUES(?,?,?,?)`,
+		hex.EncodeToString(sum[:]), a.ID, fmtT(now), fmtT(now.Add(7*24*time.Hour)))
+	if err != nil {
+		return "", nil, err
+	}
+	s.audit(a.ID, a.ID, "auth.login", "")
+	return raw, a, nil
+}
+
+func (s *Service) Authenticate(rawToken string) (*Account, error) {
+	if rawToken == "" {
+		return nil, ErrUnauthorized
+	}
+	sum := sha256.Sum256([]byte(rawToken))
+	var accountID, expires string
+	err := s.store.db.QueryRow(
+		`SELECT account_id, expires_at FROM sessions WHERE token_hash=?`,
+		hex.EncodeToString(sum[:])).Scan(&accountID, &expires)
+	if err != nil {
+		return nil, ErrUnauthorized
+	}
+	if s.clock.Now().After(parseT(expires)) {
+		return nil, ErrUnauthorized
+	}
+	a, err := s.AccountByID(accountID)
+	if err != nil {
+		return nil, ErrUnauthorized
+	}
+	// Auto-restore expired suspensions on any authenticated touch.
+	_, _ = s.CheckSuspension(a.ID)
+	return a, nil
+}
+
+func (s *Service) Logout(rawToken string) {
+	sum := sha256.Sum256([]byte(rawToken))
+	var accountID string
+	_ = s.store.db.QueryRow(`SELECT account_id FROM sessions WHERE token_hash=?`,
+		hex.EncodeToString(sum[:])).Scan(&accountID)
+	_, _ = s.store.db.Exec(`DELETE FROM sessions WHERE token_hash=?`, hex.EncodeToString(sum[:]))
+	if accountID != "" {
+		s.audit(accountID, accountID, "auth.logout", "")
+	}
+}
+
+// ---------- Discord link (SIMULATED OAuth for Phase 1) ----------
+// No real Discord app exists yet, so LinkDiscord stands in for the OAuth
+// callback: it records the Discord username as linked. The pool effect is
+// real: +1024 MB RAM while linked (DECIDED).
+
+func (s *Service) LinkDiscord(accountID, discordUsername string) (*Account, error) {
+	if strings.TrimSpace(discordUsername) == "" || len(discordUsername) > 64 {
+		return nil, fmt.Errorf("%w: discord username required (max 64)", ErrValidation)
+	}
+	if _, err := s.store.db.Exec(`UPDATE accounts SET discord_username=? WHERE id=?`, discordUsername, accountID); err != nil {
+		return nil, err
+	}
+	s.audit(accountID, accountID, "discord.link", "simulated OAuth link: "+discordUsername+"; +1024MB RAM")
+	return s.AccountByID(accountID)
+}
+
+func (s *Service) UnlinkDiscord(accountID string) (*Account, error) {
+	if _, err := s.store.db.Exec(`UPDATE accounts SET discord_username='' WHERE id=?`, accountID); err != nil {
+		return nil, err
+	}
+	s.audit(accountID, accountID, "discord.unlink", "-1024MB RAM bonus removed")
+	return s.AccountByID(accountID)
+}
+
+// ---------- pool accounting ----------
+
+type Pool struct {
+	TotalCPU    int `json:"total_cpu_percent"`
+	TotalRAMMB  int `json:"total_ram_mb"`
+	TotalDiskMB int `json:"total_disk_mb"`
+	UsedCPU     int `json:"used_cpu_percent"`
+	UsedRAMMB   int `json:"used_ram_mb"`
+	UsedDiskMB  int `json:"used_disk_mb"`
+	FreeCPU     int `json:"free_cpu_percent"`
+	FreeRAMMB   int `json:"free_ram_mb"`
+	FreeDiskMB  int `json:"free_disk_mb"`
+	DiscordRAM  int `json:"discord_bonus_ram_mb"`
+}
+
+func (s *Service) PoolFor(a *Account) (*Pool, error) {
+	p := &Pool{TotalCPU: StarterCPUPercent, TotalRAMMB: StarterRAMMB, TotalDiskMB: StarterDiskMB}
+	if a.DiscordLinked {
+		p.DiscordRAM = DiscordBonusRAMMB
+		p.TotalRAMMB += DiscordBonusRAMMB
+	}
+	rows, err := s.store.db.Query(
+		`SELECT kind, cpu_percent, ram_mb, disk_mb FROM workloads WHERE account_id=? AND state != 'deleted'`, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var w Workload
+		if err := rows.Scan(&w.Kind, &w.CPUPercent, &w.RAMMB, &w.DiskMB); err != nil {
+			return nil, err
+		}
+		c, r, d := w.Cost()
+		p.UsedCPU += c
+		p.UsedRAMMB += r
+		p.UsedDiskMB += d
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	p.FreeCPU = p.TotalCPU - p.UsedCPU
+	p.FreeRAMMB = p.TotalRAMMB - p.UsedRAMMB
+	p.FreeDiskMB = p.TotalDiskMB - p.UsedDiskMB
+	return p, nil
+}
+
+// ---------- suspensions / enforcement ----------
+
+func (s *Service) ActiveSuspension(accountID string) (*Suspension, error) {
+	row := s.store.db.QueryRow(
+		`SELECT id, account_id, reason, started_at, ends_at, lifted_at FROM suspensions
+		 WHERE account_id=? AND lifted_at IS NULL ORDER BY started_at DESC LIMIT 1`, accountID)
+	var sus Suspension
+	var st, en string
+	var lifted sql.NullString
+	if err := row.Scan(&sus.ID, &sus.AccountID, &sus.Reason, &st, &en, &lifted); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	sus.StartedAt, sus.EndsAt = parseT(st), parseT(en)
+	if lifted.Valid {
+		t := parseT(lifted.String)
+		sus.LiftedAt = &t
+	}
+	if s.clock.Now().After(sus.EndsAt) {
+		return nil, nil // expired; CheckSuspension performs the restore
+	}
+	return &sus, nil
+}
+
+// FlagSuspicious is the DECIDED enforcement trigger: limit-crossing or
+// suspicious activity suspends ALL of the account's workloads for exactly
+// SuspensionDuration (1 hour in production), with audit + standing entries.
+func (s *Service) FlagSuspicious(actorID, accountID, reason string) (*Suspension, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if existing, err := s.ActiveSuspension(accountID); err != nil {
+		return nil, err
+	} else if existing != nil {
+		return existing, nil // already suspended; do not stack
+	}
+	now := s.clock.Now()
+	sus := &Suspension{ID: newID(), AccountID: accountID, Reason: reason, StartedAt: now, EndsAt: now.Add(s.SuspensionDuration)}
+	if _, err := s.store.db.Exec(
+		`INSERT INTO suspensions(id, account_id, reason, started_at, ends_at) VALUES(?,?,?,?,?)`,
+		sus.ID, accountID, reason, fmtT(sus.StartedAt), fmtT(sus.EndsAt)); err != nil {
+		return nil, err
+	}
+	if _, err := s.store.db.Exec(
+		`UPDATE workloads SET state='suspended', suspended_by=?, updated_at=? WHERE account_id=? AND state IN ('creating','running','stopped')`,
+		sus.ID, fmtT(now), accountID); err != nil {
+		return nil, err
+	}
+	_, _ = s.store.db.Exec(
+		`INSERT INTO standing_entries(account_id, kind, reason, created_at) VALUES(?,?,?,?)`,
+		accountID, "suspension", reason, fmtT(now))
+	s.audit(accountID, actorID, "enforcement.suspension_started", reason)
+	return sus, nil
+}
+
+// CheckSuspension lifts an expired suspension and restores its workloads
+// to 'stopped'. Returns true if a suspension was lifted.
+func (s *Service) CheckSuspension(accountID string) (bool, error) {
+	row := s.store.db.QueryRow(
+		`SELECT id, ends_at FROM suspensions WHERE account_id=? AND lifted_at IS NULL ORDER BY started_at DESC LIMIT 1`, accountID)
+	var id, ends string
+	if err := row.Scan(&id, &ends); err != nil {
+		return false, nil
+	}
+	now := s.clock.Now()
+	if now.Before(parseT(ends)) {
+		return false, nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if _, err := s.store.db.Exec(`UPDATE suspensions SET lifted_at=? WHERE id=?`, fmtT(now), id); err != nil {
+		return false, err
+	}
+	if _, err := s.store.db.Exec(
+		`UPDATE workloads SET state='stopped', suspended_by='', updated_at=? WHERE suspended_by=?`,
+		fmtT(now), id); err != nil {
+		return false, err
+	}
+	_, _ = s.store.db.Exec(
+		`INSERT INTO standing_entries(account_id, kind, reason, created_at) VALUES(?,?,?,?)`,
+		accountID, "suspension_lifted", "automatic restore after suspension expiry", fmtT(now))
+	s.audit(accountID, "system", "enforcement.suspension_lifted", id)
+	return true, nil
+}
+
+func (s *Service) requireNotSuspended(accountID string) error {
+	_, _ = s.CheckSuspension(accountID)
+	sus, err := s.ActiveSuspension(accountID)
+	if err != nil {
+		return err
+	}
+	if sus != nil {
+		return fmt.Errorf("%w: until %s (%s)", ErrSuspended, fmtT(sus.EndsAt), sus.Reason)
+	}
+	return nil
+}
+
+func (s *Service) StandingFor(accountID string, limit int) ([]StandingEntry, error) {
+	rows, err := s.store.db.Query(
+		`SELECT id, account_id, kind, reason, created_at FROM standing_entries WHERE account_id=? ORDER BY id DESC LIMIT ?`,
+		accountID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []StandingEntry
+	for rows.Next() {
+		var e StandingEntry
+		var ca string
+		if err := rows.Scan(&e.ID, &e.AccountID, &e.Kind, &e.Reason, &ca); err != nil {
+			return nil, err
+		}
+		e.CreatedAt = parseT(ca)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ---------- workloads ----------
+
+var validKinds = map[string]bool{"game": true, "container": true, "vm": true}
+
+func (s *Service) CreateWorkload(a *Account, name, kind string, cpu, ram, disk int) (*Workload, error) {
+	if err := s.requireNotSuspended(a.ID); err != nil {
+		return nil, err
+	}
+	if !validKinds[kind] {
+		return nil, fmt.Errorf("%w: kind must be game|container|vm", ErrValidation)
+	}
+	if len(name) < 1 || len(name) > 64 {
+		return nil, fmt.Errorf("%w: name must be 1-64 chars", ErrValidation)
+	}
+	// Hard input ceilings (break-it guard): reject absurd sizes as 400s,
+	// distinct from pool over-allocation (409).
+	if cpu <= 0 || cpu > 1000 || ram <= 0 || ram > 65536 || disk <= 0 || disk > 102400 {
+		return nil, fmt.Errorf("%w: size out of allowed range", ErrValidation)
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	pool, err := s.PoolFor(a)
+	if err != nil {
+		return nil, err
+	}
+	probe := &Workload{Kind: kind, CPUPercent: cpu, RAMMB: ram, DiskMB: disk}
+	c, r, d := probe.Cost()
+	switch {
+	case pool.UsedCPU+c > pool.TotalCPU:
+		s.onOverAlloc(a, "cpu")
+		return nil, &OverAllocError{Dimension: "cpu"}
+	case pool.UsedRAMMB+r > pool.TotalRAMMB:
+		s.onOverAlloc(a, "ram")
+		return nil, &OverAllocError{Dimension: "ram"}
+	case pool.UsedDiskMB+d > pool.TotalDiskMB:
+		s.onOverAlloc(a, "disk")
+		return nil, &OverAllocError{Dimension: "disk"}
+	}
+	w := &Workload{ID: newID(), AccountID: a.ID, Name: name, Kind: kind, CPUPercent: cpu, RAMMB: ram, DiskMB: disk,
+		State: "creating", CreatedAt: s.clock.Now(), UpdatedAt: s.clock.Now()}
+	pid, err := s.prov.Create(w)
+	if err != nil {
+		s.audit(a.ID, a.ID, "workload.create_failed", name+": "+err.Error())
+		return nil, err
+	}
+	w.ProviderID = pid
+	w.State = "stopped"
+	_, err = s.store.db.Exec(
+		`INSERT INTO workloads(id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, created_at, updated_at)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		w.ID, w.AccountID, w.Name, w.Kind, w.CPUPercent, w.RAMMB, w.DiskMB, w.State, w.ProviderID, fmtT(w.CreatedAt), fmtT(w.UpdatedAt))
+	if err != nil {
+		_ = s.prov.Delete(pid)
+		return nil, err
+	}
+	s.audit(a.ID, a.ID, "workload.create", fmt.Sprintf("%s %s cpu=%d ram=%d disk=%d", kind, name, c, r, d))
+	return w, nil
+}
+
+// onOverAlloc audits a rejected create; 5 rejections within 10 minutes is
+// treated as limit-probing (suspicious activity) and auto-suspends (DECIDED).
+// Caller must hold writeMu — FlagSuspicious is invoked via its unlocked core.
+func (s *Service) onOverAlloc(a *Account, dimension string) {
+	s.audit(a.ID, a.ID, "workload.create_rejected_overalloc", dimension)
+	var n int
+	cutoff := fmtT(s.clock.Now().Add(-10 * time.Minute))
+	_ = s.store.db.QueryRow(
+		`SELECT COUNT(*) FROM audit_log WHERE account_id=? AND action='workload.create_rejected_overalloc' AND created_at>=?`,
+		a.ID, cutoff).Scan(&n)
+	if n >= 5 {
+		// Inline of FlagSuspicious without re-taking writeMu.
+		if existing, _ := s.ActiveSuspension(a.ID); existing == nil {
+			now := s.clock.Now()
+			susID := newID()
+			_, _ = s.store.db.Exec(`INSERT INTO suspensions(id, account_id, reason, started_at, ends_at) VALUES(?,?,?,?,?)`,
+				susID, a.ID, "repeated limit-crossing attempts (over-allocation probing)", fmtT(now), fmtT(now.Add(s.SuspensionDuration)))
+			_, _ = s.store.db.Exec(`UPDATE workloads SET state='suspended', suspended_by=?, updated_at=? WHERE account_id=? AND state IN ('creating','running','stopped')`,
+				susID, fmtT(now), a.ID)
+			_, _ = s.store.db.Exec(`INSERT INTO standing_entries(account_id, kind, reason, created_at) VALUES(?,?,?,?)`,
+				a.ID, "suspension", "repeated limit-crossing attempts", fmtT(now))
+			s.audit(a.ID, "system", "enforcement.suspension_started", "repeated limit-crossing attempts")
+		}
+	}
+}
+
+func (s *Service) ListWorkloads(accountID string) ([]Workload, error) {
+	rows, err := s.store.db.Query(
+		`SELECT id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, created_at, updated_at
+		 FROM workloads WHERE account_id=? AND state!='deleted' ORDER BY created_at`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Workload
+	for rows.Next() {
+		w, err := scanWorkload(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *w)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) GetWorkload(accountID, id string) (*Workload, error) {
+	row := s.store.db.QueryRow(
+		`SELECT id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, created_at, updated_at
+		 FROM workloads WHERE id=? AND account_id=? AND state!='deleted'`, id, accountID)
+	w, err := scanWorkload(row)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return w, nil
+}
+
+func scanWorkload(r scanner) (*Workload, error) {
+	var w Workload
+	var ca, ua string
+	if err := r.Scan(&w.ID, &w.AccountID, &w.Name, &w.Kind, &w.CPUPercent, &w.RAMMB, &w.DiskMB, &w.State, &w.ProviderID, &ca, &ua); err != nil {
+		return nil, err
+	}
+	w.CreatedAt, w.UpdatedAt = parseT(ca), parseT(ua)
+	return &w, nil
+}
+
+func (s *Service) StartWorkload(a *Account, id string) (*Workload, error) {
+	if err := s.requireNotSuspended(a.ID); err != nil {
+		return nil, err
+	}
+	w, err := s.GetWorkload(a.ID, id)
+	if err != nil {
+		return nil, err
+	}
+	if w.State == "suspended" {
+		return nil, ErrSuspended
+	}
+	if w.State != "stopped" {
+		return nil, fmt.Errorf("%w: cannot start from state %s", ErrValidation, w.State)
+	}
+	if err := s.prov.Start(w.ProviderID); err != nil {
+		return nil, err
+	}
+	return s.setWorkloadState(a, w, "running", "workload.start")
+}
+
+func (s *Service) StopWorkload(a *Account, id string) (*Workload, error) {
+	w, err := s.GetWorkload(a.ID, id)
+	if err != nil {
+		return nil, err
+	}
+	if w.State == "suspended" {
+		return nil, ErrSuspended
+	}
+	if w.State != "running" {
+		return nil, fmt.Errorf("%w: cannot stop from state %s", ErrValidation, w.State)
+	}
+	if err := s.prov.Stop(w.ProviderID); err != nil {
+		return nil, err
+	}
+	return s.setWorkloadState(a, w, "stopped", "workload.stop")
+}
+
+func (s *Service) DeleteWorkload(a *Account, id string) error {
+	w, err := s.GetWorkload(a.ID, id)
+	if err != nil {
+		return err
+	}
+	if w.State == "suspended" {
+		return ErrSuspended
+	}
+	if err := s.prov.Delete(w.ProviderID); err != nil {
+		return err
+	}
+	_, err = s.store.db.Exec(`DELETE FROM workloads WHERE id=?`, w.ID)
+	if err != nil {
+		return err
+	}
+	s.audit(a.ID, a.ID, "workload.delete", w.Kind+" "+w.Name)
+	return nil
+}
+
+func (s *Service) setWorkloadState(a *Account, w *Workload, state, action string) (*Workload, error) {
+	now := s.clock.Now()
+	if _, err := s.store.db.Exec(`UPDATE workloads SET state=?, updated_at=? WHERE id=?`, state, fmtT(now), w.ID); err != nil {
+		return nil, err
+	}
+	w.State, w.UpdatedAt = state, now
+	s.audit(a.ID, a.ID, action, w.Kind+" "+w.Name)
+	return w, nil
+}
+
+// ---------- ledgers (append-only; balance = SUM of entries) ----------
+
+var validCurrencies = map[string]bool{"credits": true, "tokens": true, "funds": true}
+
+func (s *Service) Balance(accountID, currency string) (int64, error) {
+	var bal sql.NullInt64
+	err := s.store.db.QueryRow(
+		`SELECT SUM(amount) FROM ledger_entries WHERE account_id=? AND currency=?`, accountID, currency).Scan(&bal)
+	if err != nil {
+		return 0, err
+	}
+	if !bal.Valid {
+		return 0, nil
+	}
+	return bal.Int64, nil
+}
+
+func (s *Service) Balances(accountID string) (map[string]int64, error) {
+	out := map[string]int64{}
+	for c := range validCurrencies {
+		b, err := s.Balance(accountID, c)
+		if err != nil {
+			return nil, err
+		}
+		out[c] = b
+	}
+	return out, nil
+}
+
+func (s *Service) LedgerEntries(accountID string, limit int) ([]LedgerEntry, error) {
+	rows, err := s.store.db.Query(
+		`SELECT id, account_id, currency, amount, reason, idempotency_key, created_at FROM ledger_entries
+		 WHERE account_id=? ORDER BY id DESC LIMIT ?`, accountID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LedgerEntry
+	for rows.Next() {
+		var e LedgerEntry
+		var ca string
+		if err := rows.Scan(&e.ID, &e.AccountID, &e.Currency, &e.Amount, &e.Reason, &e.IdempotencyKey, &ca); err != nil {
+			return nil, err
+		}
+		e.CreatedAt = parseT(ca)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// LedgerPost appends one entry. Append-only: entries are never updated or
+// deleted. Idempotency: the same (account, currency, key) returns the
+// original entry without double-applying. Spends that would take the
+// balance negative are rejected.
+func (s *Service) LedgerPost(accountID, actorID, currency string, amount int64, reason, idemKey string) (*LedgerEntry, bool, error) {
+	if !validCurrencies[currency] {
+		return nil, false, fmt.Errorf("%w: unknown currency", ErrValidation)
+	}
+	if amount == 0 {
+		return nil, false, fmt.Errorf("%w: amount must be non-zero", ErrValidation)
+	}
+	if idemKey == "" || len(idemKey) > 128 {
+		return nil, false, fmt.Errorf("%w: idempotency_key required (max 128)", ErrValidation)
+	}
+	if len(reason) > 200 {
+		return nil, false, fmt.Errorf("%w: reason too long", ErrValidation)
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	// Idempotent replay?
+	var existing LedgerEntry
+	var ca string
+	err := s.store.db.QueryRow(
+		`SELECT id, account_id, currency, amount, reason, idempotency_key, created_at FROM ledger_entries
+		 WHERE account_id=? AND currency=? AND idempotency_key=?`, accountID, currency, idemKey).
+		Scan(&existing.ID, &existing.AccountID, &existing.Currency, &existing.Amount, &existing.Reason, &existing.IdempotencyKey, &ca)
+	if err == nil {
+		existing.CreatedAt = parseT(ca)
+		return &existing, true, nil
+	}
+	if amount < 0 {
+		bal, err := s.Balance(accountID, currency)
+		if err != nil {
+			return nil, false, err
+		}
+		if bal+amount < 0 {
+			s.audit(accountID, actorID, "ledger.spend_rejected", fmt.Sprintf("%s %d (balance %d)", currency, amount, bal))
+			return nil, false, ErrInsufficientFunds
+		}
+	}
+	now := s.clock.Now()
+	res, err := s.store.db.Exec(
+		`INSERT INTO ledger_entries(account_id, currency, amount, reason, idempotency_key, created_at) VALUES(?,?,?,?,?,?)`,
+		accountID, currency, amount, reason, idemKey, fmtT(now))
+	if err != nil {
+		return nil, false, err
+	}
+	id, _ := res.LastInsertId()
+	action := "ledger.credit"
+	if amount < 0 {
+		action = "ledger.debit"
+	}
+	s.audit(accountID, actorID, action, fmt.Sprintf("%s %+d %s", currency, amount, reason))
+	return &LedgerEntry{ID: id, AccountID: accountID, Currency: currency, Amount: amount, Reason: reason, IdempotencyKey: idemKey, CreatedAt: now}, false, nil
+}

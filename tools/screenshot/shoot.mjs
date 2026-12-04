@@ -29,6 +29,23 @@ for (const w of widths) {
   await page.click(navLabel)
   await page.waitForTimeout(600)
   await page.screenshot({ path: `${out}/workloads-${w}.png`, fullPage: true })
+  // Phase 2: admin Nodes page. Log out, log in as the seeded admin,
+  // capture the fleet view (nodes are registered via the API beforehand).
+  await page.click('button:has-text("Log out")')
+  await page.waitForSelector('input[autocomplete="username"]', { timeout: 15000 })
+  await page.click('button:has-text("I already have an account")')
+  await page.fill('input[autocomplete="username"]', 'admin')
+  await page.fill('input[autocomplete="current-password"]', 'admin-dev-password')
+  await page.click('button.btn-primary')
+  // NB: after re-login the app restores the previous page (Workloads),
+  // so there is no dashboard .stat-grid to wait for — wait for the
+  // admin-only Nodes nav entry instead.
+  const nodesLabel = w <= 639 ? '.bottom-nav button:has-text("Nodes")' : '.nav-item:has-text("Nodes")'
+  await page.waitForSelector(nodesLabel, { timeout: 15000 })
+  await page.click(nodesLabel)
+  await page.waitForSelector('[data-testid="node-card"]', { timeout: 15000 })
+  await page.waitForTimeout(400)
+  await page.screenshot({ path: `${out}/nodes-${w}.png`, fullPage: true })
   await page.close()
   console.log(`captured ${w}px`)
 }

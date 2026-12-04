@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, getToken, setToken, type Account, type Pool, type StandingEntry, type Suspension, type Workload } from './api'
-import PoolMeters from './components/PoolMeters'
+import { api, engineLabel, getToken, setToken, type Account, type NodeInfo, type Pool, type StandingEntry, type Suspension, type Workload } from './api'
+import PoolMeters, { Meter } from './components/PoolMeters'
 
-type Page = 'dashboard' | 'workloads' | 'wallet' | 'standing' | 'audit'
+type Page = 'dashboard' | 'workloads' | 'wallet' | 'standing' | 'audit' | 'nodes'
 const NAV: { id: Page; label: string; icon: string }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: '▦' },
   { id: 'workloads', label: 'Workloads', icon: '⬢' },
@@ -10,6 +10,7 @@ const NAV: { id: Page; label: string; icon: string }[] = [
   { id: 'standing', label: 'Standing', icon: '⚖' },
   { id: 'audit', label: 'Activity', icon: '☰' },
 ]
+const NODES_NAV: { id: Page; label: string; icon: string } = { id: 'nodes', label: 'Nodes', icon: '▤' }
 
 function useCountdown(endsAt: string | null): string {
   const [, setTick] = useState(0)
@@ -60,11 +61,13 @@ export default function App() {
   if (!booted) return <div className="auth-wrap">Loading…</div>
   if (!account) return <AuthScreen onAuth={refresh} />
 
+  const nav = account.role === 'admin' ? [...NAV, NODES_NAV] : NAV
+
   return (
     <div className="shell">
       <aside className="sidebar">
         <div className="brand">Single<span>Cloud</span></div>
-        {NAV.map((n) => (
+        {nav.map((n) => (
           <button key={n.id} className={`nav-item ${page === n.id ? 'active' : ''}`} onClick={() => setPage(n.id)}>
             <span aria-hidden>{n.icon}</span> {n.label}
           </button>
@@ -75,7 +78,7 @@ export default function App() {
 
       <div className="main">
         <header className="topbar">
-          <h1>{NAV.find((n) => n.id === page)?.label}</h1>
+          <h1>{nav.find((n) => n.id === page)?.label}</h1>
           <div className="spacer" />
           <span className="user-chip">
             {account.username} · {account.role}
@@ -110,11 +113,12 @@ export default function App() {
           {page === 'wallet' && <WalletPage />}
           {page === 'standing' && <StandingPage />}
           {page === 'audit' && <AuditPage />}
+          {page === 'nodes' && <NodesPage />}
         </main>
       </div>
 
       <nav className="bottom-nav" aria-label="Mobile">
-        {NAV.map((n) => (
+        {nav.map((n) => (
           <button key={n.id} className={page === n.id ? 'active' : ''} onClick={() => setPage(n.id)}>
             <span aria-hidden style={{ fontSize: 17 }}>{n.icon}</span>
             {n.label}
@@ -262,6 +266,7 @@ function Dashboard({
 function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Workload[]; refresh: () => void; suspended: boolean }) {
   const [name, setName] = useState('')
   const [kind, setKind] = useState('container')
+  const [driver, setDriver] = useState('auto')
   const [cpu, setCpu] = useState(25)
   const [ram, setRam] = useState(256)
   const [disk, setDisk] = useState(1024)
@@ -291,6 +296,15 @@ function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Workload[
               <option value="vm">VM (KVM, 2×)</option>
             </select>
           </label>
+          {kind === 'container' && (
+            <label className="field">Engine
+              <select className="select" value={driver} onChange={(e) => setDriver(e.target.value)}>
+                <option value="auto">Auto — Proxmox LXC when a node is online, otherwise Mock</option>
+                <option value="mock">Mock driver (dev)</option>
+                <option value="proxmox">Proxmox LXC (needs an online node)</option>
+              </select>
+            </label>
+          )}
           <label className="field">CPU %<input className="input" type="number" value={cpu} onChange={(e) => setCpu(Number(e.target.value))} /></label>
           <label className="field">RAM MB<input className="input" type="number" value={ram} onChange={(e) => setRam(Number(e.target.value))} /></label>
           <label className="field">Disk MB<input className="input" type="number" value={disk} onChange={(e) => setDisk(Number(e.target.value))} /></label>
@@ -299,7 +313,7 @@ function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Workload[
         <button
           className="btn btn-primary"
           disabled={suspended}
-          onClick={() => act(() => api.createWorkload({ name, kind, cpu_percent: cpu, ram_mb: ram, disk_mb: disk }))}
+          onClick={() => act(() => api.createWorkload({ name, kind, cpu_percent: cpu, ram_mb: ram, disk_mb: disk, driver: kind === 'container' && driver !== 'auto' ? driver : undefined }))}
         >
           Create
         </button>
@@ -314,6 +328,10 @@ function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Workload[
               {w.kind} · {w.cpu_percent}% CPU · {w.ram_mb} MB RAM · {w.disk_mb} MB disk
               {w.kind === 'vm' ? ' (reserves 2×)' : ''}
             </p>
+            <p className="sub">
+              <span className="badge">{engineLabel(w)}</span>
+              {w.provider_id ? ` · ${w.provider_id}` : ''}
+            </p>
             <div className="row-actions">
               <button className="btn btn-sm" disabled={w.state !== 'stopped'} onClick={() => act(() => api.startWorkload(w.id))}>Start</button>
               <button className="btn btn-sm" disabled={w.state !== 'running'} onClick={() => act(() => api.stopWorkload(w.id))}>Stop</button>
@@ -322,6 +340,55 @@ function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Workload[
           </div>
         ))}
         {workloads.length === 0 && <div className="card"><h3>No workloads</h3><p className="sub">Create one above.</p></div>}
+      </div>
+    </>
+  )
+}
+
+/** Admin-only fleet view (Phase 2): registered nodes, heartbeat status,
+ * capacity vs reported usage. Registration itself is an API action. */
+export function NodesPage() {
+  const [nodes, setNodes] = useState<NodeInfo[] | null>(null)
+  const [err, setErr] = useState('')
+  useEffect(() => {
+    api.nodes().then((r) => setNodes(r.nodes)).catch((ex) => setErr(ex instanceof Error ? ex.message : 'failed'))
+  }, [])
+  if (err) return <div className="card"><h3>Nodes</h3><p className="error">{err}</p></div>
+  if (!nodes) return <div className="card">Loading nodes…</div>
+  return (
+    <>
+      <div className="card">
+        <h3>Fleet nodes</h3>
+        <p className="sub">
+          Nodes are registered by an admin via the API and report usage by heartbeat. A node is “online” while its
+          heartbeat is fresh. Containers are placed on an online Proxmox node automatically; with no node online
+          they use the mock driver.
+        </p>
+      </div>
+      <div className="cards">
+        {nodes.map((n) => (
+          <div className="card" key={n.id} data-testid="node-card">
+            <h3>
+              {n.name}{' '}
+              <span className={`badge ${n.status === 'online' ? 'running' : 'stopped'}`}>{n.status}</span>{' '}
+              <span className="badge">{n.driver === 'proxmox' ? 'Proxmox VE' : 'Mock'}</span>
+            </h3>
+            <p className="sub">
+              {n.driver === 'proxmox' ? `${n.endpoint ?? ''} · node ${n.pve_node ?? ''}` : 'in-process dev driver'} ·{' '}
+              {n.running_count} running · last heartbeat{' '}
+              {n.last_heartbeat_at ? new Date(n.last_heartbeat_at).toLocaleTimeString() : 'never'}
+            </p>
+            <Meter label="CPU" used={n.used_cpu_percent} total={n.capacity_cpu_percent} unit="%" />
+            <Meter label="Memory" used={n.used_ram_mb} total={n.capacity_ram_mb} unit="MB" />
+            <Meter label="Disk" used={n.used_disk_mb} total={n.capacity_disk_mb} unit="MB" />
+          </div>
+        ))}
+        {nodes.length === 0 && (
+          <div className="card">
+            <h3>No nodes registered</h3>
+            <p className="sub">Register one with POST /api/admin/nodes — containers will keep using the mock driver until a Proxmox node is online.</p>
+          </div>
+        )}
       </div>
     </>
   )

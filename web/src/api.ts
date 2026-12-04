@@ -35,6 +35,33 @@ export interface Workload {
   ram_mb: number
   disk_mb: number
   state: string
+  provider_id?: string
+  /** Which provisioner created it: 'mock' | 'proxmox' (Phase 2). */
+  driver?: string
+  node_id?: string
+  created_at: string
+}
+
+/** Human label for the engine a workload runs on. */
+export function engineLabel(w: Workload): string {
+  return w.driver === 'proxmox' ? 'Proxmox LXC' : 'Mock driver'
+}
+
+export interface NodeInfo {
+  id: string
+  name: string
+  driver: string
+  endpoint?: string
+  pve_node?: string
+  capacity_cpu_percent: number
+  capacity_ram_mb: number
+  capacity_disk_mb: number
+  used_cpu_percent: number
+  used_ram_mb: number
+  used_disk_mb: number
+  running_count: number
+  status: 'online' | 'offline'
+  last_heartbeat_at?: string
   created_at: string
 }
 
@@ -91,8 +118,9 @@ export const api = {
     req<Account>('POST', '/api/accounts/me/discord/link', { discord_username }),
   unlinkDiscord: () => req<Account>('POST', '/api/accounts/me/discord/unlink'),
   workloads: () => req<{ workloads: Workload[] }>('GET', '/api/workloads'),
-  createWorkload: (b: { name: string; kind: string; cpu_percent: number; ram_mb: number; disk_mb: number }) =>
+  createWorkload: (b: { name: string; kind: string; cpu_percent: number; ram_mb: number; disk_mb: number; driver?: string }) =>
     req<Workload>('POST', '/api/workloads', b),
+  nodes: () => req<{ nodes: NodeInfo[] }>('GET', '/api/admin/nodes'),
   startWorkload: (id: string) => req<Workload>('POST', `/api/workloads/${id}/start`),
   stopWorkload: (id: string) => req<Workload>('POST', `/api/workloads/${id}/stop`),
   deleteWorkload: (id: string) => req('DELETE', `/api/workloads/${id}`),

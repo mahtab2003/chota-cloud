@@ -28,18 +28,37 @@ func (s *Service) RegisterNode(actorID, name, driver, endpoint, pveNode, apiToke
 	if driver == "" {
 		driver = "mock"
 	}
-	if driver != "mock" && driver != "proxmox" {
-		return nil, "", fmt.Errorf("%w: node driver must be mock|proxmox", ErrValidation)
+	if driver != "mock" && driver != "proxmox" && driver != "agent" {
+		return nil, "", fmt.Errorf("%w: node driver must be mock|proxmox|agent", ErrValidation)
 	}
 	if driver == "proxmox" {
 		if strings.TrimSpace(endpoint) == "" || strings.TrimSpace(pveNode) == "" {
 			return nil, "", fmt.Errorf("%w: proxmox nodes require endpoint and pve_node", ErrValidation)
 		}
 	}
+	if driver == "agent" {
+		// Phase 3: an agent node is reached by the panel at its endpoint
+		// and authenticated with the agent secret, supplied by the admin
+		// in apiToken. The same secret authenticates the agent's
+		// heartbeats, so its hash doubles as the heartbeat secret hash
+		// (the plaintext is stored in api_token, exactly like Proxmox
+		// API tokens in Phase 2 — a secrets vault is future work).
+		if strings.TrimSpace(endpoint) == "" {
+			return nil, "", fmt.Errorf("%w: agent nodes require endpoint", ErrValidation)
+		}
+		if len(apiToken) < 16 {
+			return nil, "", fmt.Errorf("%w: agent nodes require an agent secret (api_token) of at least 16 chars", ErrValidation)
+		}
+	}
 	if capCPU < 0 || capRAMMB < 0 || capDiskMB < 0 {
 		return nil, "", fmt.Errorf("%w: capacity must be >= 0", ErrValidation)
 	}
 	secret := newID() + newID()
+	if driver == "agent" {
+		// One secret both ways (see above): the agent presents it on
+		// heartbeats and the panel presents it on lifecycle calls.
+		secret = apiToken
+	}
 	sum := sha256.Sum256([]byte(secret))
 	n := &Node{
 		ID: newID(), Name: name, Driver: driver, Endpoint: endpoint, PVENode: pveNode,
@@ -147,7 +166,12 @@ func (s *Service) NodeHeartbeat(nodeID, secret string, usedCPU, usedRAMMB, usedD
 // pickProxmoxNode chooses the online Proxmox node with the most free RAM
 // (capacity minus heartbeat-reported usage). Returns nil when no Proxmox
 // node is online.
-func (s *Service) pickProxmoxNode() *Node {
+func (s *Service) pickProxmoxNode() *Node { return s.pickNodeByDriver("proxmox") }
+
+// pickAgentNode is pickProxmoxNode for Docker agent nodes (Phase 3).
+func (s *Service) pickAgentNode() *Node { return s.pickNodeByDriver("agent") }
+
+func (s *Service) pickNodeByDriver(driver string) *Node {
 	nodes, err := s.ListNodes()
 	if err != nil {
 		return nil
@@ -156,7 +180,7 @@ func (s *Service) pickProxmoxNode() *Node {
 	bestFree := -1
 	for i := range nodes {
 		n := &nodes[i]
-		if n.Driver != "proxmox" || n.Status != "online" {
+		if n.Driver != driver || n.Status != "online" {
 			continue
 		}
 		free := n.CapacityRAMMB - n.UsedRAMMB

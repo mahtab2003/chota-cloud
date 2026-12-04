@@ -34,6 +34,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/workloads", s.auth(s.handleWorkloadList))
 	s.mux.HandleFunc("POST /api/workloads", s.auth(s.handleWorkloadCreate))
 	s.mux.HandleFunc("GET /api/workloads/{id}", s.auth(s.handleWorkloadGet))
+	s.mux.HandleFunc("GET /api/templates", s.auth(s.handleTemplates))
+	s.mux.HandleFunc("GET /api/workloads/{id}/logs", s.auth(s.handleWorkloadLogs))
 	s.mux.HandleFunc("POST /api/workloads/{id}/start", s.auth(s.handleWorkloadStart))
 	s.mux.HandleFunc("POST /api/workloads/{id}/stop", s.auth(s.handleWorkloadStop))
 	s.mux.HandleFunc("DELETE /api/workloads/{id}", s.auth(s.handleWorkloadDelete))
@@ -191,9 +193,14 @@ type workloadBody struct {
 	CPUPercent int    `json:"cpu_percent"`
 	RAMMB      int    `json:"ram_mb"`
 	DiskMB     int    `json:"disk_mb"`
-	// Driver is optional (Phase 2): "" = auto, "mock", or "proxmox"
-	// (containers only; requires an online Proxmox node).
+	// Driver is optional: "" = auto, "mock", "proxmox" (containers
+	// only; requires an online Proxmox node), or "agent" (game/app
+	// only; requires an online Docker agent node). Phase 2/3.
 	Driver string `json:"driver,omitempty"`
+	// TemplateID (Phase 3, game kind only): sizes left at 0 take the
+	// template defaults; Env overrides merge over the template env.
+	TemplateID string            `json:"template_id,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
 }
 
 func (s *Server) handleWorkloadCreate(w http.ResponseWriter, r *http.Request, a *Account) {
@@ -201,12 +208,54 @@ func (s *Server) handleWorkloadCreate(w http.ResponseWriter, r *http.Request, a 
 	if !decode(w, r, &b) {
 		return
 	}
-	wl, err := s.svc.CreateWorkloadWithDriver(a, b.Name, b.Kind, b.CPUPercent, b.RAMMB, b.DiskMB, b.Driver)
+	wl, err := s.svc.CreateWorkloadOpts(a, CreateOpts{
+		Name: b.Name, Kind: b.Kind, CPUPercent: b.CPUPercent, RAMMB: b.RAMMB, DiskMB: b.DiskMB,
+		DriverPref: b.Driver, TemplateID: b.TemplateID, Env: b.Env,
+	})
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	writeJSON(w, 201, wl)
+}
+
+// handleTemplates serves the game/app template catalogue (Phase 3).
+func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request, a *Account) {
+	writeJSON(w, 200, map[string]any{"templates": Templates()})
+}
+
+// handleWorkloadLogs returns a plain-text log tail for agent/mock
+// workloads (?tail=N, default 100).
+func (s *Server) handleWorkloadLogs(w http.ResponseWriter, r *http.Request, a *Account) {
+	tail := 100
+	if v := r.URL.Query().Get("tail"); v != "" {
+		if n, err := parsePositiveInt(v); err == nil {
+			tail = n
+		}
+	}
+	logs, err := s.svc.WorkloadLogs(a, r.PathValue("id"), tail)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]string{"logs": logs})
+}
+
+func parsePositiveInt(v string) (int, error) {
+	n := 0
+	for _, ch := range v {
+		if ch < '0' || ch > '9' {
+			return 0, ErrValidation
+		}
+		n = n*10 + int(ch-'0')
+		if n > 100000 {
+			return 0, ErrValidation
+		}
+	}
+	if n <= 0 {
+		return 0, ErrValidation
+	}
+	return n, nil
 }
 
 func (s *Server) handleWorkloadList(w http.ResponseWriter, r *http.Request, a *Account) {

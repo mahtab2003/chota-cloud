@@ -2,6 +2,7 @@ package scp
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -14,6 +15,13 @@ type Provisioner interface {
 	Start(providerID string) error
 	Stop(providerID string) error
 	Delete(providerID string) error
+}
+
+// LogTailer is an optional driver capability (Phase 3): drivers that
+// can return a workload's log tail implement it; the service exposes
+// logs only for workloads whose driver does.
+type LogTailer interface {
+	Logs(providerID string, tail int) (string, error)
 }
 
 // MockProvisioner is a real, thread-safe in-memory driver used in dev and
@@ -75,6 +83,26 @@ func (m *MockProvisioner) Delete(providerID string) error {
 	delete(m.instances, providerID)
 	m.calls = append(m.calls, "delete:"+providerID)
 	return nil
+}
+
+// Logs implements LogTailer for the mock driver: a deterministic line
+// per recorded lifecycle call for this instance.
+func (m *MockProvisioner) Logs(providerID string, tail int) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.instances[providerID]; !ok {
+		return "", fmt.Errorf("mock provisioner: unknown instance %s", providerID)
+	}
+	var lines []string
+	for _, c := range m.calls {
+		if strings.HasSuffix(c, ":"+providerID) {
+			lines = append(lines, "mock: "+c)
+		}
+	}
+	if tail > 0 && len(lines) > tail {
+		lines = lines[len(lines)-tail:]
+	}
+	return strings.Join(lines, "\n"), nil
 }
 
 // Calls returns a copy of the recorded driver call log (tests).

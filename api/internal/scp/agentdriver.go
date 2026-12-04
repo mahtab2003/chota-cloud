@@ -1,0 +1,164 @@
+package scp
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"scp/api/internal/agentproto"
+)
+
+// AgentProvisioner is the panel-side driver for Docker node agents
+// (Phase 3). It implements the same Provisioner interface as the mock
+// and Proxmox drivers and speaks the agentproto contract: the panel
+// pushes lifecycle calls to the agent over HTTP, authenticated with
+// the per-node secret (X-Node-Secret). A short client timeout makes an
+// offline agent fail fast; the service then persists nothing, so the
+// pool reservation rolls back (asserted by tests).
+type AgentProvisioner struct {
+	BaseURL string // agent base URL, e.g. http://node1:9100
+	Secret  string
+	Client  *http.Client
+}
+
+func NewAgentProvisioner(baseURL, secret string) *AgentProvisioner {
+	return &AgentProvisioner{
+		BaseURL: strings.TrimRight(baseURL, "/"),
+		Secret:  secret,
+		Client:  &http.Client{Timeout: 15 * time.Second},
+	}
+}
+
+// NewAgentFromNode builds the driver from a registered agent node. The
+// node's api_token column carries the agent secret (see RegisterNode).
+func NewAgentFromNode(n *Node) (*AgentProvisioner, error) {
+	if n.Driver != "agent" {
+		return nil, fmt.Errorf("node %s is not an agent node", n.Name)
+	}
+	return NewAgentProvisioner(n.Endpoint, n.apiToken), nil
+}
+
+func (d *AgentProvisioner) client() *http.Client {
+	if d.Client != nil {
+		return d.Client
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func (d *AgentProvisioner) do(method, path string, body any) (json.RawMessage, error) {
+	var rdr io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		rdr = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, d.BaseURL+path, rdr)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set(agentproto.SecretHeader, d.Secret)
+	resp, err := d.client().Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s %s: %w", method, path, err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := strings.TrimSpace(string(raw))
+		var er agentproto.ErrorResponse
+		if json.Unmarshal(raw, &er) == nil && er.Error != "" {
+			msg = er.Error
+		}
+		return nil, fmt.Errorf("agent %s %s: HTTP %d: %s", method, path, resp.StatusCode, msg)
+	}
+	return json.RawMessage(raw), nil
+}
+
+// Create sends the full workload spec (image, env, allocated ports,
+// resource limits from the reservation) to the agent.
+func (d *AgentProvisioner) Create(w *Workload) (string, error) {
+	req := agentproto.CreateRequest{
+		WorkloadID: w.ID, Name: w.Name, Image: w.Image,
+		Env: w.Env, CPUPercent: w.CPUPercent, RAMMB: w.RAMMB,
+	}
+	if t, ok := TemplateByID(w.TemplateID); ok {
+		for i, cp := range t.ContainerPorts {
+			if i < len(w.Ports) {
+				req.Ports = append(req.Ports, agentproto.PortBinding{ContainerPort: cp, HostPort: w.Ports[i]})
+			}
+		}
+	}
+	raw, err := d.do("POST", "/v1/workloads", req)
+	if err != nil {
+		return "", err
+	}
+	var resp agentproto.CreateResponse
+	if err := json.Unmarshal(raw, &resp); err != nil || resp.ProviderID == "" {
+		return "", fmt.Errorf("agent create: bad response")
+	}
+	return resp.ProviderID, nil
+}
+
+func containerID(providerID string) (string, error) {
+	id, ok := strings.CutPrefix(providerID, "agent:")
+	if !ok || id == "" {
+		return "", fmt.Errorf("agent: bad provider id %q", providerID)
+	}
+	return id, nil
+}
+
+func (d *AgentProvisioner) Start(providerID string) error {
+	id, err := containerID(providerID)
+	if err != nil {
+		return err
+	}
+	_, err = d.do("POST", "/v1/workloads/"+id+"/start", nil)
+	return err
+}
+
+func (d *AgentProvisioner) Stop(providerID string) error {
+	id, err := containerID(providerID)
+	if err != nil {
+		return err
+	}
+	_, err = d.do("POST", "/v1/workloads/"+id+"/stop", nil)
+	return err
+}
+
+func (d *AgentProvisioner) Delete(providerID string) error {
+	id, err := containerID(providerID)
+	if err != nil {
+		return err
+	}
+	_, err = d.do("DELETE", "/v1/workloads/"+id, nil)
+	return err
+}
+
+// Logs returns the container's log tail (implements LogTailer).
+func (d *AgentProvisioner) Logs(providerID string, tail int) (string, error) {
+	id, err := containerID(providerID)
+	if err != nil {
+		return "", err
+	}
+	if tail <= 0 {
+		tail = 100
+	}
+	raw, err := d.do("GET", fmt.Sprintf("/v1/workloads/%s/logs?tail=%d", id, tail), nil)
+	if err != nil {
+		return "", err
+	}
+	var resp agentproto.LogsResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return "", fmt.Errorf("agent logs: bad response")
+	}
+	return resp.Logs, nil
+}

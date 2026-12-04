@@ -44,12 +44,19 @@ type Workload struct {
 	State      string `json:"state"` // creating | running | stopped | suspended | deleting(deleted row removed)
 	ProviderID string `json:"provider_id,omitempty"`
 	// Driver records which provisioner created this workload
-	// ("mock" | "proxmox"); NodeID is the registered node it lives on
-	// ("" for the mock driver). Phase 2.
-	Driver    string    `json:"driver,omitempty"`
-	NodeID    string    `json:"node_id,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	// ("mock" | "proxmox" | "agent"); NodeID is the registered node it
+	// lives on ("" for the mock driver). Phase 2/3.
+	Driver string `json:"driver,omitempty"`
+	NodeID string `json:"node_id,omitempty"`
+	// Phase 3: game/app workloads created from a template carry the
+	// template id, the container image, the host ports allocated from
+	// the platform range, and the effective environment.
+	TemplateID string            `json:"template_id,omitempty"`
+	Image      string            `json:"image,omitempty"`
+	Ports      []int             `json:"ports,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	CreatedAt  time.Time         `json:"created_at"`
+	UpdatedAt  time.Time         `json:"updated_at"`
 }
 
 // Cost returns the pool reservation for this workload (VM = 2x, DECIDED).
@@ -104,7 +111,7 @@ type AuditEntry struct {
 type Node struct {
 	ID              string     `json:"id"`
 	Name            string     `json:"name"`
-	Driver          string     `json:"driver"` // mock | proxmox
+	Driver          string     `json:"driver"` // mock | proxmox | agent
 	Endpoint        string     `json:"endpoint,omitempty"`
 	PVENode         string     `json:"pve_node,omitempty"`
 	CapacityCPU     int        `json:"capacity_cpu_percent"`
@@ -246,6 +253,8 @@ func (s *Store) migrate() error {
 			cpu_percent INTEGER NOT NULL, ram_mb INTEGER NOT NULL, disk_mb INTEGER NOT NULL,
 			state TEXT NOT NULL, provider_id TEXT NOT NULL DEFAULT '', suspended_by TEXT NOT NULL DEFAULT '',
 			driver TEXT NOT NULL DEFAULT '', node_id TEXT NOT NULL DEFAULT '',
+			template_id TEXT NOT NULL DEFAULT '', image TEXT NOT NULL DEFAULT '',
+			ports TEXT NOT NULL DEFAULT '', env TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS ledger_entries(
 			id ` + autoID + `, account_id TEXT NOT NULL, currency TEXT NOT NULL,
@@ -282,6 +291,11 @@ func (s *Store) migrate() error {
 	for _, q := range []string{
 		`ALTER TABLE workloads ADD COLUMN driver TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE workloads ADD COLUMN node_id TEXT NOT NULL DEFAULT ''`,
+		// Phase 3 column additions (same pattern as Phase 2).
+		`ALTER TABLE workloads ADD COLUMN template_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE workloads ADD COLUMN image TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE workloads ADD COLUMN ports TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE workloads ADD COLUMN env TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := s.db.Exec(q); err != nil && !strings.Contains(err.Error(), "duplicate column") && !strings.Contains(err.Error(), "already exists") {
 			return fmt.Errorf("migrate alter: %w", err)

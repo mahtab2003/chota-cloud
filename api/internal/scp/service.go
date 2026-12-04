@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -41,8 +42,10 @@ type Service struct {
 	// Phase 2: per-node Proxmox drivers, built lazily from the node
 	// registry and cached. provFactory is overridable in tests.
 	provFactory func(*Node) (Provisioner, error)
-	driversMu   sync.Mutex
-	drivers     map[string]Provisioner
+	// Phase 3: same pattern for Docker agent drivers.
+	agentFactory func(*Node) (Provisioner, error)
+	driversMu    sync.Mutex
+	drivers      map[string]Provisioner
 	// SuspensionDuration is DECIDED at exactly 1 hour in production;
 	// injectable so tests can use a fake clock instead of waiting.
 	SuspensionDuration time.Duration
@@ -54,19 +57,31 @@ type Service struct {
 func NewService(store *Store, prov Provisioner, clock Clock) *Service {
 	return &Service{
 		store: store, prov: prov, clock: clock, SuspensionDuration: time.Hour,
-		provFactory: func(n *Node) (Provisioner, error) { return NewProxmoxFromNode(n) },
-		drivers:     map[string]Provisioner{},
+		provFactory:  func(n *Node) (Provisioner, error) { return NewProxmoxFromNode(n) },
+		agentFactory: func(n *Node) (Provisioner, error) { return NewAgentFromNode(n) },
+		drivers:      map[string]Provisioner{},
 	}
 }
 
-// driverForNode returns the (cached) Proxmox driver for a registry node.
+// driverForNode returns the (cached) per-node driver for a registry
+// node: Proxmox for "proxmox" nodes, the Docker agent driver for
+// "agent" nodes (Phase 3).
 func (s *Service) driverForNode(n *Node) (Provisioner, error) {
 	s.driversMu.Lock()
 	defer s.driversMu.Unlock()
 	if d, ok := s.drivers[n.ID]; ok {
 		return d, nil
 	}
-	d, err := s.provFactory(n)
+	var d Provisioner
+	var err error
+	switch n.Driver {
+	case "proxmox":
+		d, err = s.provFactory(n)
+	case "agent":
+		d, err = s.agentFactory(n)
+	default:
+		return nil, fmt.Errorf("node %s driver %q has no provisioner", n.Name, n.Driver)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -74,10 +89,10 @@ func (s *Service) driverForNode(n *Node) (Provisioner, error) {
 	return d, nil
 }
 
-// provFor returns the provisioner that owns a workload: its Proxmox
-// node's driver, or the default (mock) driver.
+// provFor returns the provisioner that owns a workload: its node's
+// driver (Proxmox or Docker agent), or the default (mock) driver.
 func (s *Service) provFor(w *Workload) Provisioner {
-	if w.Driver == "proxmox" && w.NodeID != "" {
+	if (w.Driver == "proxmox" || w.Driver == "agent") && w.NodeID != "" {
 		if n, err := s.nodeByID(w.NodeID); err == nil {
 			if d, err := s.driverForNode(n); err == nil {
 				return d
@@ -474,6 +489,87 @@ func (s *Service) CreateWorkload(a *Account, name, kind string, cpu, ram, disk i
 // error. Only containers can land on Proxmox in Phase 2 (LXC); VMs stay
 // on the mock driver until the KVM work lands.
 func (s *Service) CreateWorkloadWithDriver(a *Account, name, kind string, cpu, ram, disk int, driverPref string) (*Workload, error) {
+	return s.CreateWorkloadOpts(a, CreateOpts{
+		Name: name, Kind: kind, CPUPercent: cpu, RAMMB: ram, DiskMB: disk, DriverPref: driverPref,
+	})
+}
+
+// CreateOpts is the full create request (Phase 3 adds templates).
+type CreateOpts struct {
+	Name       string
+	Kind       string
+	CPUPercent int
+	RAMMB      int
+	DiskMB     int
+	// DriverPref: "" = auto, "mock", "proxmox" (containers), or
+	// "agent" (game/app workloads on a Docker agent node).
+	DriverPref string
+	// TemplateID (game kind only): sizes left at 0 take the template
+	// defaults; the template's image/env/ports are applied.
+	TemplateID string
+	// Env overrides merged over the template env.
+	Env map[string]string
+}
+
+// Host port allocation range for template workloads (Phase 3). Ports
+// are allocated platform-wide, lowest free block first, and freed when
+// the workload row is deleted.
+const (
+	HostPortRangeStart = 20000
+	HostPortRangeEnd   = 29999
+)
+
+// allocatePorts returns the lowest free consecutive block of n host
+// ports. Caller must hold writeMu (all creates are serialised by it).
+func (s *Service) allocatePorts(n int) ([]int, error) {
+	if n <= 0 {
+		return nil, nil
+	}
+	rows, err := s.store.query(`SELECT ports FROM workloads WHERE ports != ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	used := map[int]bool{}
+	for rows.Next() {
+		var pj string
+		if err := rows.Scan(&pj); err != nil {
+			return nil, err
+		}
+		var ps []int
+		if json.Unmarshal([]byte(pj), &ps) == nil {
+			for _, p := range ps {
+				used[p] = true
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for base := HostPortRangeStart; base+n-1 <= HostPortRangeEnd; base++ {
+		free := true
+		for i := 0; i < n; i++ {
+			if used[base+i] {
+				free = false
+				break
+			}
+		}
+		if free {
+			out := make([]int, n)
+			for i := range out {
+				out[i] = base + i
+			}
+			return out, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: no free host port block of %d", ErrValidation, n)
+}
+
+// CreateWorkloadOpts is the Phase 3 create path: template resolution,
+// port allocation and Docker-agent routing on top of the Phase 1/2
+// pool accounting and driver selection.
+func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error) {
+	name, kind, cpu, ram, disk, driverPref := o.Name, o.Kind, o.CPUPercent, o.RAMMB, o.DiskMB, o.DriverPref
 	if err := s.requireNotSuspended(a.ID); err != nil {
 		return nil, err
 	}
@@ -482,6 +578,41 @@ func (s *Service) CreateWorkloadWithDriver(a *Account, name, kind string, cpu, r
 	}
 	if len(name) < 1 || len(name) > 64 {
 		return nil, fmt.Errorf("%w: name must be 1-64 chars", ErrValidation)
+	}
+	// Template resolution (Phase 3): game kind only; a size left at 0
+	// takes the template default; explicit sizes must meet the minimums.
+	var tmpl *Template
+	env := map[string]string{}
+	if o.TemplateID != "" {
+		if kind != "game" {
+			return nil, fmt.Errorf("%w: templates apply to game/app workloads only", ErrValidation)
+		}
+		t, ok := TemplateByID(o.TemplateID)
+		if !ok {
+			return nil, fmt.Errorf("%w: unknown template %q", ErrValidation, o.TemplateID)
+		}
+		tmpl = &t
+		if cpu == 0 {
+			cpu = t.DefaultCPU
+		}
+		if ram == 0 {
+			ram = t.DefaultRAMMB
+		}
+		if disk == 0 {
+			disk = t.DefaultDiskMB
+		}
+		if err := t.validateSizes(cpu, ram, disk); err != nil {
+			return nil, err
+		}
+		for k, v := range t.Env {
+			env[k] = v
+		}
+	}
+	for k, v := range o.Env {
+		if len(k) > 64 || len(v) > 512 {
+			return nil, fmt.Errorf("%w: env keys max 64 chars, values max 512", ErrValidation)
+		}
+		env[k] = v
 	}
 	// Hard input ceilings (break-it guard): reject absurd sizes as 400s,
 	// distinct from pool over-allocation (409).
@@ -507,19 +638,23 @@ func (s *Service) CreateWorkloadWithDriver(a *Account, name, kind string, cpu, r
 		s.onOverAlloc(a, "disk")
 		return nil, &OverAllocError{Dimension: "disk"}
 	}
-	// Driver selection (Phase 2). Only containers can use Proxmox (LXC).
+	// Driver selection. Containers -> Proxmox (Phase 2); game/app ->
+	// Docker agent nodes (Phase 3); everything else -> mock.
 	prov := s.prov
 	driverName := "mock"
 	var wNodeID string
 	switch driverPref {
-	case "", "mock", "proxmox":
+	case "", "mock", "proxmox", "agent":
 	default:
-		return nil, fmt.Errorf("%w: driver must be mock|proxmox", ErrValidation)
+		return nil, fmt.Errorf("%w: driver must be mock|proxmox|agent", ErrValidation)
 	}
 	if driverPref == "proxmox" && kind != "container" {
-		return nil, fmt.Errorf("%w: proxmox driver supports containers (LXC) only in phase 2", ErrValidation)
+		return nil, fmt.Errorf("%w: proxmox driver supports containers (LXC) only", ErrValidation)
 	}
-	if kind == "container" && driverPref != "mock" {
+	if driverPref == "agent" && kind != "game" {
+		return nil, fmt.Errorf("%w: agent driver supports game/app workloads only", ErrValidation)
+	}
+	if kind == "container" && driverPref != "mock" && driverPref != "agent" {
 		if node := s.pickProxmoxNode(); node != nil {
 			d, err := s.driverForNode(node)
 			if err != nil {
@@ -531,24 +666,49 @@ func (s *Service) CreateWorkloadWithDriver(a *Account, name, kind string, cpu, r
 			return nil, fmt.Errorf("%w: no proxmox node is online", ErrValidation)
 		}
 	}
+	if kind == "game" && driverPref != "mock" {
+		if node := s.pickAgentNode(); node != nil {
+			d, err := s.driverForNode(node)
+			if err != nil {
+				return nil, err
+			}
+			prov, driverName = d, "agent"
+			wNodeID = node.ID
+		} else if driverPref == "agent" {
+			return nil, fmt.Errorf("%w: no agent node is online", ErrValidation)
+		}
+	}
 
 	w := &Workload{ID: newID(), AccountID: a.ID, Name: name, Kind: kind, CPUPercent: cpu, RAMMB: ram, DiskMB: disk,
 		State: "creating", Driver: driverName, NodeID: wNodeID, CreatedAt: s.clock.Now(), UpdatedAt: s.clock.Now()}
+	if tmpl != nil {
+		w.TemplateID = tmpl.ID
+		w.Image = tmpl.Image
+		w.Env = env
+		ports, err := s.allocatePorts(len(tmpl.ContainerPorts))
+		if err != nil {
+			return nil, err
+		}
+		w.Ports = ports
+	}
 	pid, err := prov.Create(w)
 	if err != nil {
 		// Partial-failure rollback: nothing is persisted, so the pool
 		// reservation (which is computed from persisted rows) is never
-		// taken. The Proxmox driver additionally deletes any
-		// half-created container on its side.
+		// taken — and neither is the port block, which is allocated
+		// from persisted rows the same way.
 		s.audit(a.ID, a.ID, "workload.create_failed", name+": "+err.Error())
 		return nil, err
 	}
 	w.ProviderID = pid
 	w.State = "stopped"
+	portsJSON, _ := json.Marshal(w.Ports)
+	envJSON, _ := json.Marshal(w.Env)
 	_, err = s.store.exec(
-		`INSERT INTO workloads(id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, created_at, updated_at)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		w.ID, w.AccountID, w.Name, w.Kind, w.CPUPercent, w.RAMMB, w.DiskMB, w.State, w.ProviderID, w.Driver, w.NodeID, fmtT(w.CreatedAt), fmtT(w.UpdatedAt))
+		`INSERT INTO workloads(id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, created_at, updated_at)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		w.ID, w.AccountID, w.Name, w.Kind, w.CPUPercent, w.RAMMB, w.DiskMB, w.State, w.ProviderID, w.Driver, w.NodeID,
+		w.TemplateID, w.Image, string(portsJSON), string(envJSON), fmtT(w.CreatedAt), fmtT(w.UpdatedAt))
 	if err != nil {
 		_ = prov.Delete(pid)
 		return nil, err
@@ -585,7 +745,7 @@ func (s *Service) onOverAlloc(a *Account, dimension string) {
 
 func (s *Service) ListWorkloads(accountID string) ([]Workload, error) {
 	rows, err := s.store.query(
-		`SELECT id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, created_at, updated_at
+		`SELECT id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, created_at, updated_at
 		 FROM workloads WHERE account_id=? AND state!='deleted' ORDER BY created_at`, accountID)
 	if err != nil {
 		return nil, err
@@ -604,7 +764,7 @@ func (s *Service) ListWorkloads(accountID string) ([]Workload, error) {
 
 func (s *Service) GetWorkload(accountID, id string) (*Workload, error) {
 	row := s.store.queryRow(
-		`SELECT id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, created_at, updated_at
+		`SELECT id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, created_at, updated_at
 		 FROM workloads WHERE id=? AND account_id=? AND state!='deleted'`, id, accountID)
 	w, err := scanWorkload(row)
 	if err != nil {
@@ -618,12 +778,32 @@ func (s *Service) GetWorkload(accountID, id string) (*Workload, error) {
 
 func scanWorkload(r scanner) (*Workload, error) {
 	var w Workload
-	var ca, ua string
-	if err := r.Scan(&w.ID, &w.AccountID, &w.Name, &w.Kind, &w.CPUPercent, &w.RAMMB, &w.DiskMB, &w.State, &w.ProviderID, &w.Driver, &w.NodeID, &ca, &ua); err != nil {
+	var ca, ua, portsJSON, envJSON string
+	if err := r.Scan(&w.ID, &w.AccountID, &w.Name, &w.Kind, &w.CPUPercent, &w.RAMMB, &w.DiskMB, &w.State, &w.ProviderID, &w.Driver, &w.NodeID, &w.TemplateID, &w.Image, &portsJSON, &envJSON, &ca, &ua); err != nil {
 		return nil, err
+	}
+	if portsJSON != "" {
+		_ = json.Unmarshal([]byte(portsJSON), &w.Ports)
+	}
+	if envJSON != "" {
+		_ = json.Unmarshal([]byte(envJSON), &w.Env)
 	}
 	w.CreatedAt, w.UpdatedAt = parseT(ca), parseT(ua)
 	return &w, nil
+}
+
+// WorkloadLogs returns a log tail for a workload whose driver supports
+// it (LogTailer: the Docker agent driver and the mock driver).
+func (s *Service) WorkloadLogs(a *Account, id string, tail int) (string, error) {
+	w, err := s.GetWorkload(a.ID, id)
+	if err != nil {
+		return "", err
+	}
+	lt, ok := s.provFor(w).(LogTailer)
+	if !ok {
+		return "", fmt.Errorf("%w: logs are not available for the %s driver", ErrValidation, w.Driver)
+	}
+	return lt.Logs(w.ProviderID, tail)
 }
 
 func (s *Service) StartWorkload(a *Account, id string) (*Workload, error) {

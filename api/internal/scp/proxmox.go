@@ -14,10 +14,13 @@ import (
 	"time"
 )
 
-// ProxmoxProvisioner is the REAL Proxmox VE driver for LXC containers
-// (Phase 2). It talks to the Proxmox HTTP API at
+// ProxmoxProvisioner is the REAL Proxmox VE driver: LXC containers
+// (Phase 2) and KVM/QEMU virtual machines (Phase 4) behind one driver
+// instance. It talks to the Proxmox HTTP API at
 // {BaseURL}/api2/json/... and implements the same Provisioner interface
-// as the mock driver.
+// as the mock driver. Create dispatches on the workload kind; lifecycle
+// calls dispatch on the provider-ID prefix ("pve:" = LXC, legacy from
+// Phase 2; "pveq:" = QEMU), so a mixed fleet works through one driver.
 //
 // Auth: either an API token (APIToken = "user@realm!tokenid=secret", sent
 // as `Authorization: PVEAPIToken=...`) or username/password ticket auth
@@ -39,6 +42,11 @@ type ProxmoxProvisioner struct {
 	Template string // default debian-12 standard template on local storage
 	// Network bridge for net0. Default "vmbr0".
 	Bridge string
+	// VMISO is the install-media reference (e.g.
+	// "local:iso/debian-13-amd64-netinst.iso") used ONLY by the QEMU
+	// direct-create fallback, when a workload has no clone template
+	// configured. Empty = the fallback creates a disk-only VM.
+	VMISO string
 	// InsecureSkipVerify is needed for the self-signed certs most
 	// Proxmox installs ship with. Operators should install a real cert
 	// and leave this false; it defaults false here too.
@@ -205,40 +213,76 @@ func (p *ProxmoxProvisioner) waitTask(upid string) error {
 
 func pveProviderID(node string, vmid int) string { return fmt.Sprintf("pve:%s:%d", node, vmid) }
 
+func pveQEMUProviderID(node string, vmid int) string { return fmt.Sprintf("pveq:%s:%d", node, vmid) }
+
 func parsePVEProviderID(id string) (node string, vmid int, err error) {
+	node, _, vmid, err = parsePVEKind(id)
+	return node, vmid, err
+}
+
+// parsePVEKind splits a provider ID into node, API segment
+// ("lxc" | "qemu") and VMID. "pve:" IDs are LXC (Phase 2 legacy);
+// "pveq:" IDs are QEMU/KVM (Phase 4).
+func parsePVEKind(id string) (node, segment string, vmid int, err error) {
 	parts := strings.Split(id, ":")
-	if len(parts) != 3 || parts[0] != "pve" {
-		return "", 0, fmt.Errorf("proxmox: bad provider id %q", id)
+	if len(parts) != 3 {
+		return "", "", 0, fmt.Errorf("proxmox: bad provider id %q", id)
+	}
+	switch parts[0] {
+	case "pve":
+		segment = "lxc"
+	case "pveq":
+		segment = "qemu"
+	default:
+		return "", "", 0, fmt.Errorf("proxmox: bad provider id %q", id)
 	}
 	vmid, err = strconv.Atoi(parts[2])
 	if err != nil {
-		return "", 0, fmt.Errorf("proxmox: bad provider id %q", id)
+		return "", "", 0, fmt.Errorf("proxmox: bad provider id %q", id)
 	}
-	return parts[1], vmid, nil
+	return parts[1], segment, vmid, nil
 }
 
-// Create allocates a VMID, creates the LXC with the workload's reserved
-// CPU/RAM/disk, and waits for the create task. If the task fails on the
-// node, the half-created container is deleted again before returning the
-// error, so a failed create leaves nothing behind on either side.
+// Create dispatches on the workload kind: "vm" -> QEMU/KVM (Phase 4),
+// anything else -> LXC (Phase 2).
 func (p *ProxmoxProvisioner) Create(w *Workload) (string, error) {
+	if w.Kind == "vm" {
+		return p.createQEMU(w)
+	}
+	return p.createLXC(w)
+}
+
+// nextVMID asks the cluster for a free VMID.
+func (p *ProxmoxProvisioner) nextVMID() (int, error) {
 	data, err := p.do("GET", "/cluster/nextid", nil)
 	if err != nil {
-		return "", err
+		return 0, err
 	}
 	var vmidRaw string
 	if err := json.Unmarshal(data, &vmidRaw); err != nil {
 		// Some versions return a bare number.
 		var n int
 		if err2 := json.Unmarshal(data, &n); err2 != nil {
-			return "", fmt.Errorf("proxmox nextid: %w", err)
+			return 0, fmt.Errorf("proxmox nextid: %w", err)
 		} else {
 			vmidRaw = strconv.Itoa(n)
 		}
 	}
 	vmid, err := strconv.Atoi(strings.TrimSpace(vmidRaw))
 	if err != nil {
-		return "", fmt.Errorf("proxmox nextid %q: %w", vmidRaw, err)
+		return 0, fmt.Errorf("proxmox nextid %q: %w", vmidRaw, err)
+	}
+	return vmid, nil
+}
+
+// createLXC allocates a VMID, creates the LXC with the workload's reserved
+// CPU/RAM/disk, and waits for the create task. If the task fails on the
+// node, the half-created container is deleted again before returning the
+// error, so a failed create leaves nothing behind on either side.
+func (p *ProxmoxProvisioner) createLXC(w *Workload) (string, error) {
+	vmid, err := p.nextVMID()
+	if err != nil {
+		return "", err
 	}
 	cores := int(math.Ceil(float64(w.CPUPercent) / 100))
 	if cores < 1 {
@@ -248,12 +292,7 @@ func (p *ProxmoxProvisioner) Create(w *Workload) (string, error) {
 	if diskGB < 1 {
 		diskGB = 1
 	}
-	hostname := strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' {
-			return r
-		}
-		return '-'
-	}, w.Name)
+	hostname := sanitizePVEName(w.Name)
 	form := url.Values{
 		"vmid":         {strconv.Itoa(vmid)},
 		"hostname":     {hostname},
@@ -265,7 +304,7 @@ func (p *ProxmoxProvisioner) Create(w *Workload) (string, error) {
 		"net0":         {fmt.Sprintf("name=eth0,bridge=%s,ip=dhcp", p.Bridge)},
 		"unprivileged": {"1"},
 	}
-	data, err = p.do("POST", "/nodes/"+p.Node+"/lxc", form)
+	data, err := p.do("POST", "/nodes/"+p.Node+"/lxc", form)
 	if err != nil {
 		return "", err
 	}
@@ -280,12 +319,195 @@ func (p *ProxmoxProvisioner) Create(w *Workload) (string, error) {
 	return pveProviderID(p.Node, vmid), nil
 }
 
+// sanitizePVEName maps a workload name onto the [a-zA-Z0-9-] alphabet
+// Proxmox accepts for host/VM names.
+func sanitizePVEName(name string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' {
+			return r
+		}
+		return '-'
+	}, name)
+}
+
+// ---------- QEMU / KVM (Phase 4) ----------
+
+// createQEMU creates a KVM virtual machine. The VM itself gets the
+// size the user requested (cores = ceil(cpu%/100), RAM and disk as
+// requested): the DECIDED 2x charge is a POOL reservation multiplier
+// applied by the service (Workload.Cost), never a node-side size.
+//
+// Primary path — CLONE: when the workload carries a template VMID
+// (from the VM template catalogue), the VM is cloned from the
+// operator-prepared template on the node (full clone onto the
+// configured storage), then resized/configured to the request:
+// cores/memory/name and any cloud-init fields are set via the config
+// endpoint, and the boot disk is grown via the resize endpoint when
+// the request exceeds the template's own disk (clones cannot shrink).
+//
+// NODE-SIDE REQUIREMENT (operator): a template VM with the
+// catalogue's VMID must exist on the node, built from the matching
+// cloud image, marked as a template, with cloud-init installed. If no
+// such template exists the clone call fails on the node and the error
+// propagates (nothing is left behind — see cleanup below).
+//
+// Fallback path — DIRECT CREATE: with no template configured, a fresh
+// VM is created with a new disk on the configured storage and, when
+// VMISO is set, that install media attached. Cloud-init fields, when
+// present, attach a cloud-init drive (ide2).
+//
+// Any failure after the VMID exists deletes the half-created VM
+// before returning the error, mirroring the LXC create guarantee.
+func (p *ProxmoxProvisioner) createQEMU(w *Workload) (string, error) {
+	vmid, err := p.nextVMID()
+	if err != nil {
+		return "", err
+	}
+	cores := int(math.Ceil(float64(w.CPUPercent) / 100))
+	if cores < 1 {
+		cores = 1
+	}
+	diskGB := int(math.Ceil(float64(w.DiskMB) / 1024))
+	if diskGB < 1 {
+		diskGB = 1
+	}
+	name := sanitizePVEName(w.Name)
+	base := fmt.Sprintf("/nodes/%s/qemu/%d", p.Node, vmid)
+
+	if w.VMTemplateVMID > 0 {
+		// --- clone path ---
+		form := url.Values{
+			"newid":   {strconv.Itoa(vmid)},
+			"name":    {name},
+			"full":    {"1"},
+			"storage": {p.Storage},
+		}
+		data, err := p.do("POST", fmt.Sprintf("/nodes/%s/qemu/%d/clone", p.Node, w.VMTemplateVMID), form)
+		if err != nil {
+			return "", err
+		}
+		var upid string
+		_ = json.Unmarshal(data, &upid)
+		if err := p.waitTask(upid); err != nil {
+			_, _ = p.do("DELETE", base, nil)
+			return "", err
+		}
+		// Configure the clone to the requested size + identity.
+		cfg := url.Values{
+			"name":   {name},
+			"cores":  {strconv.Itoa(cores)},
+			"memory": {strconv.Itoa(w.RAMMB)},
+		}
+		p.applyCloudInit(cfg, w, true)
+		if _, err := p.do("PUT", base+"/config", cfg); err != nil {
+			_, _ = p.do("DELETE", base, nil)
+			return "", err
+		}
+		// Grow the boot disk if the request exceeds the template's.
+		if tplGB := int(math.Ceil(float64(w.VMTemplateDiskMB) / 1024)); w.VMTemplateDiskMB > 0 && diskGB > tplGB {
+			form := url.Values{"disk": {"scsi0"}, "size": {fmt.Sprintf("%dG", diskGB)}}
+			if _, err := p.do("POST", base+"/resize", form); err != nil {
+				_, _ = p.do("DELETE", base, nil)
+				return "", err
+			}
+		}
+		return pveQEMUProviderID(p.Node, vmid), nil
+	}
+
+	// --- direct-create fallback (no template configured) ---
+	form := url.Values{
+		"vmid":   {strconv.Itoa(vmid)},
+		"name":   {name},
+		"cores":  {strconv.Itoa(cores)},
+		"memory": {strconv.Itoa(w.RAMMB)},
+		"ostype": {"l26"},
+		"scsi0":  {fmt.Sprintf("%s:%d", p.Storage, diskGB)},
+		"net0":   {fmt.Sprintf("virtio,bridge=%s", p.Bridge)},
+	}
+	if p.VMISO != "" {
+		form.Set("ide0", p.VMISO+",media=cdrom")
+	}
+	if w.CIUser != "" || w.CIPassword != "" || w.SSHKeys != "" {
+		// A cloud-init drive carries the identity into the guest.
+		form.Set("ide2", p.Storage+":cloudinit")
+		p.applyCloudInit(form, w, true)
+	}
+	data, err := p.do("POST", "/nodes/"+p.Node+"/qemu", form)
+	if err != nil {
+		return "", err
+	}
+	var upid string
+	_ = json.Unmarshal(data, &upid)
+	if err := p.waitTask(upid); err != nil {
+		_, _ = p.do("DELETE", base, nil)
+		return "", err
+	}
+	return pveQEMUProviderID(p.Node, vmid), nil
+}
+
+// applyCloudInit writes the cloud-init fields Proxmox accepts into a
+// config form: ciuser / cipassword / sshkeys (URL-encoded by the API
+// convention) and a DHCP ipconfig0 so the guest comes up on the
+// network. The password is passed through only — never stored by the
+// driver.
+func (p *ProxmoxProvisioner) applyCloudInit(form url.Values, w *Workload, dhcp bool) {
+	if w.CIUser != "" {
+		form.Set("ciuser", w.CIUser)
+	}
+	if w.CIPassword != "" {
+		form.Set("cipassword", w.CIPassword)
+	}
+	if w.SSHKeys != "" {
+		form.Set("sshkeys", url.QueryEscape(w.SSHKeys))
+	}
+	if dhcp {
+		form.Set("ipconfig0", "ip=dhcp")
+	}
+}
+
+// VMConfig is the read-back of a virtual machine's live configuration.
+type VMConfig struct {
+	Name     string `json:"name"`
+	Cores    int    `json:"cores"`
+	MemoryMB int    `json:"memory_mb"`
+	BootDisk string `json:"boot_disk"` // raw scsi0 value, e.g. "local-lvm:10"
+	OSType   string `json:"os_type"`
+	CIUser   string `json:"ci_user,omitempty"`
+}
+
+// VMConfig reads a QEMU workload's config back from the node.
+func (p *ProxmoxProvisioner) VMConfig(providerID string) (*VMConfig, error) {
+	_, seg, vmid, err := parsePVEKind(providerID)
+	if err != nil {
+		return nil, err
+	}
+	if seg != "qemu" {
+		return nil, fmt.Errorf("proxmox: %s is not a QEMU workload", providerID)
+	}
+	data, err := p.do("GET", fmt.Sprintf("/nodes/%s/qemu/%d/config", p.Node, vmid), nil)
+	if err != nil {
+		return nil, err
+	}
+	var raw struct {
+		Name   string `json:"name"`
+		Cores  int    `json:"cores"`
+		Memory int    `json:"memory"`
+		SCSI0  string `json:"scsi0"`
+		OSType string `json:"ostype"`
+		CIUser string `json:"ciuser"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	return &VMConfig{Name: raw.Name, Cores: raw.Cores, MemoryMB: raw.Memory, BootDisk: raw.SCSI0, OSType: raw.OSType, CIUser: raw.CIUser}, nil
+}
+
 func (p *ProxmoxProvisioner) Start(providerID string) error {
-	_, vmid, err := parsePVEProviderID(providerID)
+	_, seg, vmid, err := parsePVEKind(providerID)
 	if err != nil {
 		return err
 	}
-	data, err := p.do("POST", fmt.Sprintf("/nodes/%s/lxc/%d/status/start", p.Node, vmid), url.Values{})
+	data, err := p.do("POST", fmt.Sprintf("/nodes/%s/%s/%d/status/start", p.Node, seg, vmid), url.Values{})
 	if err != nil {
 		return err
 	}
@@ -294,12 +516,19 @@ func (p *ProxmoxProvisioner) Start(providerID string) error {
 	return p.waitTask(upid)
 }
 
+// Stop semantics (documented choice, both kinds): Proxmox
+// status/stop — a hard stop, like pulling the plug. For QEMU the
+// alternative, status/shutdown, asks the guest to power off over ACPI
+// and hangs indefinitely on guests without a running guest agent /
+// ACPI handler, which a freshly-cloned cloud image may not have. The
+// platform's Stop is therefore the deterministic hard stop; graceful
+// shutdown can be added per-workload later.
 func (p *ProxmoxProvisioner) Stop(providerID string) error {
-	_, vmid, err := parsePVEProviderID(providerID)
+	_, seg, vmid, err := parsePVEKind(providerID)
 	if err != nil {
 		return err
 	}
-	data, err := p.do("POST", fmt.Sprintf("/nodes/%s/lxc/%d/status/stop", p.Node, vmid), url.Values{})
+	data, err := p.do("POST", fmt.Sprintf("/nodes/%s/%s/%d/status/stop", p.Node, seg, vmid), url.Values{})
 	if err != nil {
 		return err
 	}
@@ -308,10 +537,10 @@ func (p *ProxmoxProvisioner) Stop(providerID string) error {
 	return p.waitTask(upid)
 }
 
-// Delete stops the container first if it is running (Proxmox refuses to
-// delete a running CT), then deletes it and waits for the task.
+// Delete stops the guest first if it is running (Proxmox refuses to
+// delete a running CT/VM), then deletes it and waits for the task.
 func (p *ProxmoxProvisioner) Delete(providerID string) error {
-	_, vmid, err := parsePVEProviderID(providerID)
+	_, seg, vmid, err := parsePVEKind(providerID)
 	if err != nil {
 		return err
 	}
@@ -320,7 +549,7 @@ func (p *ProxmoxProvisioner) Delete(providerID string) error {
 			return err
 		}
 	}
-	data, err := p.do("DELETE", fmt.Sprintf("/nodes/%s/lxc/%d", p.Node, vmid), nil)
+	data, err := p.do("DELETE", fmt.Sprintf("/nodes/%s/%s/%d", p.Node, seg, vmid), nil)
 	if err != nil {
 		return err
 	}
@@ -329,13 +558,13 @@ func (p *ProxmoxProvisioner) Delete(providerID string) error {
 	return p.waitTask(upid)
 }
 
-// Status maps the Proxmox container status onto platform states.
+// Status maps the Proxmox guest status onto platform states.
 func (p *ProxmoxProvisioner) Status(providerID string) (string, error) {
-	_, vmid, err := parsePVEProviderID(providerID)
+	_, seg, vmid, err := parsePVEKind(providerID)
 	if err != nil {
 		return "", err
 	}
-	data, err := p.do("GET", fmt.Sprintf("/nodes/%s/lxc/%d/status/current", p.Node, vmid), nil)
+	data, err := p.do("GET", fmt.Sprintf("/nodes/%s/%s/%d/status/current", p.Node, seg, vmid), nil)
 	if err != nil {
 		return "", err
 	}

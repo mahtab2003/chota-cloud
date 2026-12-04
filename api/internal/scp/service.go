@@ -486,8 +486,8 @@ func (s *Service) CreateWorkload(a *Account, name, kind string, cpu, ram, disk i
 // CreateWorkloadWithDriver adds a driver preference (Phase 2):
 // "" = auto (Proxmox when an online Proxmox node exists, else mock),
 // "mock" = always the mock driver, "proxmox" = a Proxmox node or an
-// error. Only containers can land on Proxmox in Phase 2 (LXC); VMs stay
-// on the mock driver until the KVM work lands.
+// error. Containers land on Proxmox as LXC (Phase 2); VMs land on
+// Proxmox as KVM/QEMU (Phase 4). VMs never route to Docker agents.
 func (s *Service) CreateWorkloadWithDriver(a *Account, name, kind string, cpu, ram, disk int, driverPref string) (*Workload, error) {
 	return s.CreateWorkloadOpts(a, CreateOpts{
 		Name: name, Kind: kind, CPUPercent: cpu, RAMMB: ram, DiskMB: disk, DriverPref: driverPref,
@@ -504,11 +504,17 @@ type CreateOpts struct {
 	// DriverPref: "" = auto, "mock", "proxmox" (containers), or
 	// "agent" (game/app workloads on a Docker agent node).
 	DriverPref string
-	// TemplateID (game kind only): sizes left at 0 take the template
-	// defaults; the template's image/env/ports are applied.
+	// TemplateID: game/app templates for kind "game" (Phase 3), VM
+	// templates for kind "vm" (Phase 4). Sizes left at 0 take the
+	// template defaults.
 	TemplateID string
 	// Env overrides merged over the template env.
 	Env map[string]string
+	// Phase 4: cloud-init identity for VMs. CIPassword is write-only
+	// (passed to the driver, never persisted).
+	CIUser     string
+	CIPassword string
+	SSHKeys    string
 }
 
 // Host port allocation range for template workloads (Phase 3). Ports
@@ -579,34 +585,63 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 	if len(name) < 1 || len(name) > 64 {
 		return nil, fmt.Errorf("%w: name must be 1-64 chars", ErrValidation)
 	}
-	// Template resolution (Phase 3): game kind only; a size left at 0
-	// takes the template default; explicit sizes must meet the minimums.
+	// Template resolution. Phase 3: game/app templates for kind
+	// "game". Phase 4: VM templates for kind "vm". Either way a size
+	// left at 0 takes the template default and explicit sizes must
+	// meet the template minimums.
 	var tmpl *Template
+	var vmTmpl *VMTemplate
 	env := map[string]string{}
 	if o.TemplateID != "" {
-		if kind != "game" {
-			return nil, fmt.Errorf("%w: templates apply to game/app workloads only", ErrValidation)
+		switch kind {
+		case "game":
+			t, ok := TemplateByID(o.TemplateID)
+			if !ok {
+				return nil, fmt.Errorf("%w: unknown template %q", ErrValidation, o.TemplateID)
+			}
+			tmpl = &t
+			if cpu == 0 {
+				cpu = t.DefaultCPU
+			}
+			if ram == 0 {
+				ram = t.DefaultRAMMB
+			}
+			if disk == 0 {
+				disk = t.DefaultDiskMB
+			}
+			if err := t.validateSizes(cpu, ram, disk); err != nil {
+				return nil, err
+			}
+			for k, v := range t.Env {
+				env[k] = v
+			}
+		case "vm":
+			t, ok := VMTemplateByID(o.TemplateID)
+			if !ok {
+				return nil, fmt.Errorf("%w: unknown VM template %q", ErrValidation, o.TemplateID)
+			}
+			vmTmpl = &t
+			if cpu == 0 {
+				cpu = t.DefaultCPU
+			}
+			if ram == 0 {
+				ram = t.DefaultRAMMB
+			}
+			if disk == 0 {
+				disk = t.DefaultDiskMB
+			}
+			if err := t.validateSizes(cpu, ram, disk); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, fmt.Errorf("%w: templates apply to game/app and VM workloads only", ErrValidation)
 		}
-		t, ok := TemplateByID(o.TemplateID)
-		if !ok {
-			return nil, fmt.Errorf("%w: unknown template %q", ErrValidation, o.TemplateID)
-		}
-		tmpl = &t
-		if cpu == 0 {
-			cpu = t.DefaultCPU
-		}
-		if ram == 0 {
-			ram = t.DefaultRAMMB
-		}
-		if disk == 0 {
-			disk = t.DefaultDiskMB
-		}
-		if err := t.validateSizes(cpu, ram, disk); err != nil {
-			return nil, err
-		}
-		for k, v := range t.Env {
-			env[k] = v
-		}
+	}
+	if kind != "vm" && (o.CIUser != "" || o.CIPassword != "" || o.SSHKeys != "") {
+		return nil, fmt.Errorf("%w: cloud-init fields apply to VM workloads only", ErrValidation)
+	}
+	if len(o.CIUser) > 64 || len(o.CIPassword) > 128 || len(o.SSHKeys) > 4096 {
+		return nil, fmt.Errorf("%w: cloud-init fields too long (user max 64, password max 128, ssh keys max 4096)", ErrValidation)
 	}
 	for k, v := range o.Env {
 		if len(k) > 64 || len(v) > 512 {
@@ -648,13 +683,13 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 	default:
 		return nil, fmt.Errorf("%w: driver must be mock|proxmox|agent", ErrValidation)
 	}
-	if driverPref == "proxmox" && kind != "container" {
-		return nil, fmt.Errorf("%w: proxmox driver supports containers (LXC) only", ErrValidation)
+	if driverPref == "proxmox" && kind != "container" && kind != "vm" {
+		return nil, fmt.Errorf("%w: proxmox driver supports containers (LXC) and VMs (KVM) only", ErrValidation)
 	}
 	if driverPref == "agent" && kind != "game" {
 		return nil, fmt.Errorf("%w: agent driver supports game/app workloads only", ErrValidation)
 	}
-	if kind == "container" && driverPref != "mock" && driverPref != "agent" {
+	if (kind == "container" || kind == "vm") && driverPref != "mock" && driverPref != "agent" {
 		if node := s.pickProxmoxNode(); node != nil {
 			d, err := s.driverForNode(node)
 			if err != nil {
@@ -691,6 +726,16 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 		}
 		w.Ports = ports
 	}
+	if vmTmpl != nil {
+		// Phase 4: the driver clones this template VMID on the node
+		// (or falls back to a direct create when it is 0).
+		w.TemplateID = vmTmpl.ID
+		w.VMTemplateVMID = vmTmpl.TemplateVMID
+		w.VMTemplateDiskMB = vmTmpl.DiskMB
+	}
+	w.CIUser = o.CIUser
+	w.CIPassword = o.CIPassword // transient: handed to the driver below, never persisted
+	w.SSHKeys = o.SSHKeys
 	pid, err := prov.Create(w)
 	if err != nil {
 		// Partial-failure rollback: nothing is persisted, so the pool
@@ -705,10 +750,10 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 	portsJSON, _ := json.Marshal(w.Ports)
 	envJSON, _ := json.Marshal(w.Env)
 	_, err = s.store.exec(
-		`INSERT INTO workloads(id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, created_at, updated_at)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO workloads(id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, ci_user, ssh_keys, created_at, updated_at)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		w.ID, w.AccountID, w.Name, w.Kind, w.CPUPercent, w.RAMMB, w.DiskMB, w.State, w.ProviderID, w.Driver, w.NodeID,
-		w.TemplateID, w.Image, string(portsJSON), string(envJSON), fmtT(w.CreatedAt), fmtT(w.UpdatedAt))
+		w.TemplateID, w.Image, string(portsJSON), string(envJSON), w.CIUser, w.SSHKeys, fmtT(w.CreatedAt), fmtT(w.UpdatedAt))
 	if err != nil {
 		_ = prov.Delete(pid)
 		return nil, err
@@ -745,7 +790,7 @@ func (s *Service) onOverAlloc(a *Account, dimension string) {
 
 func (s *Service) ListWorkloads(accountID string) ([]Workload, error) {
 	rows, err := s.store.query(
-		`SELECT id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, created_at, updated_at
+		`SELECT id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, ci_user, ssh_keys, created_at, updated_at
 		 FROM workloads WHERE account_id=? AND state!='deleted' ORDER BY created_at`, accountID)
 	if err != nil {
 		return nil, err
@@ -764,7 +809,7 @@ func (s *Service) ListWorkloads(accountID string) ([]Workload, error) {
 
 func (s *Service) GetWorkload(accountID, id string) (*Workload, error) {
 	row := s.store.queryRow(
-		`SELECT id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, created_at, updated_at
+		`SELECT id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, ci_user, ssh_keys, created_at, updated_at
 		 FROM workloads WHERE id=? AND account_id=? AND state!='deleted'`, id, accountID)
 	w, err := scanWorkload(row)
 	if err != nil {
@@ -779,7 +824,7 @@ func (s *Service) GetWorkload(accountID, id string) (*Workload, error) {
 func scanWorkload(r scanner) (*Workload, error) {
 	var w Workload
 	var ca, ua, portsJSON, envJSON string
-	if err := r.Scan(&w.ID, &w.AccountID, &w.Name, &w.Kind, &w.CPUPercent, &w.RAMMB, &w.DiskMB, &w.State, &w.ProviderID, &w.Driver, &w.NodeID, &w.TemplateID, &w.Image, &portsJSON, &envJSON, &ca, &ua); err != nil {
+	if err := r.Scan(&w.ID, &w.AccountID, &w.Name, &w.Kind, &w.CPUPercent, &w.RAMMB, &w.DiskMB, &w.State, &w.ProviderID, &w.Driver, &w.NodeID, &w.TemplateID, &w.Image, &portsJSON, &envJSON, &w.CIUser, &w.SSHKeys, &ca, &ua); err != nil {
 		return nil, err
 	}
 	if portsJSON != "" {

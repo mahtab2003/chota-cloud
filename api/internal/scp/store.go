@@ -55,8 +55,18 @@ type Workload struct {
 	Image      string            `json:"image,omitempty"`
 	Ports      []int             `json:"ports,omitempty"`
 	Env        map[string]string `json:"env,omitempty"`
-	CreatedAt  time.Time         `json:"created_at"`
-	UpdatedAt  time.Time         `json:"updated_at"`
+	// Phase 4: VM (KVM) cloud-init identity. CIUser and SSHKeys are
+	// public material and are stored; CIPassword is write-only — it is
+	// passed to the driver at create time and NEVER persisted or
+	// serialised. VMTemplateVMID / VMTemplateDiskMB are transient
+	// driver inputs resolved from the VM template catalogue.
+	CIUser           string    `json:"ci_user,omitempty"`
+	SSHKeys          string    `json:"ssh_keys,omitempty"`
+	CIPassword       string    `json:"-"`
+	VMTemplateVMID   int       `json:"-"`
+	VMTemplateDiskMB int       `json:"-"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 // Cost returns the pool reservation for this workload (VM = 2x, DECIDED).
@@ -255,6 +265,7 @@ func (s *Store) migrate() error {
 			driver TEXT NOT NULL DEFAULT '', node_id TEXT NOT NULL DEFAULT '',
 			template_id TEXT NOT NULL DEFAULT '', image TEXT NOT NULL DEFAULT '',
 			ports TEXT NOT NULL DEFAULT '', env TEXT NOT NULL DEFAULT '',
+			ci_user TEXT NOT NULL DEFAULT '', ssh_keys TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS ledger_entries(
 			id ` + autoID + `, account_id TEXT NOT NULL, currency TEXT NOT NULL,
@@ -296,6 +307,9 @@ func (s *Store) migrate() error {
 		`ALTER TABLE workloads ADD COLUMN image TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE workloads ADD COLUMN ports TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE workloads ADD COLUMN env TEXT NOT NULL DEFAULT ''`,
+		// Phase 4 column additions (cloud-init identity for VMs).
+		`ALTER TABLE workloads ADD COLUMN ci_user TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE workloads ADD COLUMN ssh_keys TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := s.db.Exec(q); err != nil && !strings.Contains(err.Error(), "duplicate column") && !strings.Contains(err.Error(), "already exists") {
 			return fmt.Errorf("migrate alter: %w", err)

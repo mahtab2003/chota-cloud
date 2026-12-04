@@ -35,6 +35,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/workloads", s.auth(s.handleWorkloadCreate))
 	s.mux.HandleFunc("GET /api/workloads/{id}", s.auth(s.handleWorkloadGet))
 	s.mux.HandleFunc("GET /api/templates", s.auth(s.handleTemplates))
+	s.mux.HandleFunc("GET /api/vm-templates", s.auth(s.handleVMTemplates))
 	s.mux.HandleFunc("GET /api/workloads/{id}/logs", s.auth(s.handleWorkloadLogs))
 	s.mux.HandleFunc("POST /api/workloads/{id}/start", s.auth(s.handleWorkloadStart))
 	s.mux.HandleFunc("POST /api/workloads/{id}/stop", s.auth(s.handleWorkloadStop))
@@ -194,13 +195,18 @@ type workloadBody struct {
 	RAMMB      int    `json:"ram_mb"`
 	DiskMB     int    `json:"disk_mb"`
 	// Driver is optional: "" = auto, "mock", "proxmox" (containers
-	// only; requires an online Proxmox node), or "agent" (game/app
-	// only; requires an online Docker agent node). Phase 2/3.
+	// and VMs; requires an online Proxmox node), or "agent" (game/app
+	// only; requires an online Docker agent node). Phase 2/3/4.
 	Driver string `json:"driver,omitempty"`
-	// TemplateID (Phase 3, game kind only): sizes left at 0 take the
-	// template defaults; Env overrides merge over the template env.
+	// TemplateID: game/app template for kind "game" (Phase 3), VM
+	// template for kind "vm" (Phase 4). Sizes left at 0 take the
+	// template defaults.
 	TemplateID string            `json:"template_id,omitempty"`
 	Env        map[string]string `json:"env,omitempty"`
+	// Phase 4: cloud-init identity for VMs. CIPassword is write-only.
+	CIUser     string `json:"ci_user,omitempty"`
+	CIPassword string `json:"ci_password,omitempty"`
+	SSHKeys    string `json:"ssh_keys,omitempty"`
 }
 
 func (s *Server) handleWorkloadCreate(w http.ResponseWriter, r *http.Request, a *Account) {
@@ -211,6 +217,7 @@ func (s *Server) handleWorkloadCreate(w http.ResponseWriter, r *http.Request, a 
 	wl, err := s.svc.CreateWorkloadOpts(a, CreateOpts{
 		Name: b.Name, Kind: b.Kind, CPUPercent: b.CPUPercent, RAMMB: b.RAMMB, DiskMB: b.DiskMB,
 		DriverPref: b.Driver, TemplateID: b.TemplateID, Env: b.Env,
+		CIUser: b.CIUser, CIPassword: b.CIPassword, SSHKeys: b.SSHKeys,
 	})
 	if err != nil {
 		writeErr(w, err)
@@ -222,6 +229,11 @@ func (s *Server) handleWorkloadCreate(w http.ResponseWriter, r *http.Request, a 
 // handleTemplates serves the game/app template catalogue (Phase 3).
 func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request, a *Account) {
 	writeJSON(w, 200, map[string]any{"templates": Templates()})
+}
+
+// handleVMTemplates serves the VM (KVM) template catalogue (Phase 4).
+func (s *Server) handleVMTemplates(w http.ResponseWriter, r *http.Request, a *Account) {
+	writeJSON(w, 200, map[string]any{"vm_templates": VMTemplates()})
 }
 
 // handleWorkloadLogs returns a plain-text log tail for agent/mock

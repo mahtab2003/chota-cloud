@@ -47,7 +47,53 @@ export interface Workload {
    * the password is write-only and never returned by the API). */
   ci_user?: string
   ssh_keys?: string
+  /** Phase 5: queue / limbo / runtime-hold read model. */
+  last_activity_at?: string
+  queued_at?: string
+  queue_priority?: number
+  queue_position?: number
+  limbo_since?: string
+  hibernated_at?: string
+  hibernates_at?: string
+  deletes_at?: string
+  idle_seconds?: number
+  runtime_hold?: boolean
   created_at: string
+}
+
+/** A game/app backup archive record (Phase 5). */
+export interface BackupInfo {
+  id: string
+  workload_id: string
+  name: string
+  archive_ref: string
+  size_bytes: number
+  created_at: string
+}
+
+/** The account-wide Runtime clock (Phase 5, Plan v2 §9). */
+export interface RuntimeStatus {
+  balance_seconds: number
+  balance_days: number
+  burn_seconds_per_hour: number
+  vps_workloads: number
+  tier: string
+  seconds_per_token: number
+  lapsed_at?: string
+  grace_ends_at?: string
+  in_grace: boolean
+  held_workloads: number
+}
+
+/** "3d 4h" / "5h 12m" / "42m" for a Runtime balance in seconds. */
+export function formatRuntime(seconds: number): string {
+  if (seconds <= 0) return '0m'
+  const d = Math.floor(seconds / 86400)
+  const h = Math.floor((seconds % 86400) / 3600)
+  const m = Math.floor((seconds % 3600) / 60)
+  if (d > 0) return `${d}d ${h}h`
+  if (h > 0) return `${h}h ${m}m`
+  return `${m}m`
 }
 
 /** Human label for the engine a workload runs on. Honest by kind:
@@ -159,7 +205,16 @@ export const api = {
     req<{ token: string; account: Account }>('POST', '/api/auth/login', { username, password }),
   logout: () => req('POST', '/api/auth/logout'),
   me: () => req<Account>('GET', '/api/accounts/me'),
-  pool: () => req<{ pool: Pool; suspension: Suspension | null }>('GET', '/api/pool'),
+  pool: () => req<{ pool: Pool; suspension: Suspension | null; runtime: RuntimeStatus }>('GET', '/api/pool'),
+  runtime: () => req<RuntimeStatus>('GET', '/api/runtime'),
+  topUpRuntime: (tokens: number, idempotency_key: string) =>
+    req<{ runtime: RuntimeStatus; idempotent_replay: boolean }>('POST', '/api/runtime/topup', { tokens, idempotency_key }),
+  queue: () => req<{ queue: Workload[] }>('GET', '/api/queue'),
+  pingActivity: (id: string) => req<Workload>('POST', `/api/workloads/${id}/activity`),
+  backups: (id: string) => req<{ backups: BackupInfo[]; slots: number }>('GET', `/api/workloads/${id}/backups`),
+  createBackup: (id: string, name: string) => req<BackupInfo>('POST', `/api/workloads/${id}/backups`, { name }),
+  restoreBackup: (id: string, backupId: string) => req<Workload>('POST', `/api/workloads/${id}/backups/${backupId}/restore`),
+  deleteBackup: (id: string, backupId: string) => req('DELETE', `/api/workloads/${id}/backups/${backupId}`),
   linkDiscord: (discord_username: string) =>
     req<Account>('POST', '/api/accounts/me/discord/link', { discord_username }),
   unlinkDiscord: () => req<Account>('POST', '/api/accounts/me/discord/unlink'),

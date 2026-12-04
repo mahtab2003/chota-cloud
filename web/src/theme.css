@@ -131,6 +131,9 @@ label.field .input, label.field .select { margin-top: 5px; }
 .badge.running { color: var(--ok); }
 .badge.suspended { color: var(--danger); }
 .badge.stopped { color: var(--warn); }
+.badge.queued { color: var(--accent-strong); }
+.badge.parked { color: var(--warn); }
+.badge.hibernated { color: var(--accent); }
 
 .banner { border-radius: var(--radius); padding: 14px 16px; border: 1px solid var(--danger); background: color-mix(in srgb, var(--danger) 12%, var(--surface)); }
 .banner h3 { margin: 0 0 3px; color: var(--danger); }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, engineLabel, getToken, setToken, type Account, type NodeInfo, type Pool, type StandingEntry, type Suspension, type TemplateInfo, type VMTemplateInfo, type Workload } from './api'
+import { api, engineLabel, formatRuntime, getToken, setToken, type Account, type BackupInfo, type NodeInfo, type Pool, type RuntimeStatus, type StandingEntry, type Suspension, type TemplateInfo, type VMTemplateInfo, type Workload } from './api'
 import PoolMeters, { Meter } from './components/PoolMeters'
 
 type Page = 'dashboard' | 'workloads' | 'wallet' | 'standing' | 'audit' | 'nodes'
@@ -31,6 +31,7 @@ export default function App() {
   const [booted, setBooted] = useState(false)
   const [page, setPage] = useState<Page>('dashboard')
   const [pool, setPool] = useState<Pool | null>(null)
+  const [runtime, setRuntime] = useState<RuntimeStatus | null>(null)
   const [suspension, setSuspension] = useState<Suspension | null>(null)
   const [balances, setBalances] = useState<Record<string, number>>({})
   const [workloads, setWorkloads] = useState<Workload[]>([])
@@ -41,6 +42,7 @@ export default function App() {
       const [me, p, w, wal] = await Promise.all([api.me(), api.pool(), api.workloads(), api.wallet()])
       setAccount(me)
       setPool(p.pool)
+      setRuntime(p.runtime)
       setSuspension(p.suspension)
       setWorkloads(w.workloads)
       setBalances(wal.balances)
@@ -73,7 +75,7 @@ export default function App() {
           </button>
         ))}
         <div className="sidebar-spacer" />
-        {pool && <PoolMeters pool={pool} balances={balances} />}
+        {pool && <PoolMeters pool={pool} balances={balances} runtime={runtime} />}
       </aside>
 
       <div className="main">
@@ -110,7 +112,7 @@ export default function App() {
             <Dashboard pool={pool} balances={balances} workloads={workloads} account={account} refresh={refresh} go={setPage} />
           )}
           {page === 'workloads' && <WorkloadsPage workloads={workloads} refresh={refresh} suspended={!!suspension} />}
-          {page === 'wallet' && <WalletPage />}
+          {page === 'wallet' && <WalletPage runtime={runtime} refresh={refresh} />}
           {page === 'standing' && <StandingPage />}
           {page === 'audit' && <AuditPage />}
           {page === 'nodes' && <NodesPage />}
@@ -438,16 +440,118 @@ export function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Wo
                 {w.ci_user ? ` · cloud-init user ${w.ci_user}` : ''}
               </p>
             )}
+            {w.state === 'queued' && (
+              <p className="sub" data-testid="queue-line">
+                ⏳ In the start queue{w.queue_position ? <> — position <b>{w.queue_position}</b></> : ''}. It starts
+                automatically when capacity frees; your pool reservation is already held.
+              </p>
+            )}
+            {w.kind === 'game' && w.state !== 'queued' && (w.idle_seconds ?? 0) > 0 && (
+              <p className="sub">
+                Idle {formatRuntime(w.idle_seconds ?? 0)}
+                {w.state === 'parked' && w.hibernates_at
+                  ? <> — parked by the idle policy; hibernates {new Date(w.hibernates_at).toLocaleString()} unless started</>
+                  : w.state === 'hibernated' && w.deletes_at
+                    ? <> — hibernated; deleted {new Date(w.deletes_at).toLocaleString()} unless started</>
+                    : ' — idle game workloads are parked after 48h, hibernated, then deleted (idle policy)'}
+              </p>
+            )}
+            {w.runtime_hold && (
+              <p className="sub">
+                ⏸ Held — Runtime is empty. Top up Runtime from the Wallet to restore it as it was left.
+              </p>
+            )}
             <div className="row-actions">
-              <button className="btn btn-sm" disabled={w.state !== 'stopped'} onClick={() => act(() => api.startWorkload(w.id))}>Start</button>
-              <button className="btn btn-sm" disabled={w.state !== 'running'} onClick={() => act(() => api.stopWorkload(w.id))}>Stop</button>
+              <button className="btn btn-sm" disabled={!['stopped', 'parked', 'hibernated'].includes(w.state)} onClick={() => act(() => api.startWorkload(w.id))}>Start</button>
+              <button className="btn btn-sm" disabled={w.state !== 'running' && w.state !== 'queued'} onClick={() => act(() => api.stopWorkload(w.id))}>{w.state === 'queued' ? 'Leave queue' : 'Stop'}</button>
               <button className="btn btn-sm btn-danger" disabled={w.state === 'suspended'} onClick={() => act(() => api.deleteWorkload(w.id))}>Delete</button>
             </div>
+            {w.kind === 'game' ? (
+              <BackupsSection workload={w} />
+            ) : (
+              <p className="sub" style={{ marginTop: 10 }}>
+                Backups are not included for containers/VMs on the free tier — snapshots are a paid add-on.
+              </p>
+            )}
           </div>
         ))}
         {workloads.length === 0 && <div className="card"><h3>No workloads</h3><p className="sub">Create one above.</p></div>}
       </div>
     </>
+  )
+}
+
+/** Game/app backups (Phase 5): create/list/restore/delete against the
+ * panel API, with the per-workload slot limit shown as usage. */
+export function BackupsSection({ workload }: { workload: Workload }) {
+  const [backups, setBackups] = useState<BackupInfo[] | null>(null)
+  const [slots, setSlots] = useState(5)
+  const [name, setName] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api.backups(workload.id)
+      setBackups(r.backups)
+      setSlots(r.slots)
+    } catch (ex) {
+      setMsg(ex instanceof Error ? ex.message : 'failed to load backups')
+    }
+  }, [workload.id])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  const run = async (fn: () => Promise<unknown>, ok: string) => {
+    setBusy(true)
+    setMsg('')
+    try {
+      await fn()
+      setMsg(ok)
+      await load()
+    } catch (ex) {
+      setMsg(ex instanceof Error ? ex.message : 'failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div style={{ marginTop: 12 }} data-testid="backups-section">
+      <h4 style={{ margin: '0 0 4px' }}>
+        Backups {backups ? <span className="sub">— {backups.length} / {slots} slots used</span> : ''}
+      </h4>
+      {backups === null ? (
+        <p className="sub">Loading backups…</p>
+      ) : backups.length === 0 ? (
+        <p className="sub">No backups yet. A backup archives this workload's data; restore rolls it back to that archive.</p>
+      ) : (
+        backups.map((b) => (
+          <div className="row-actions" key={b.id} style={{ justifyContent: 'space-between' }}>
+            <span className="sub">
+              <b>{b.name}</b> · {(b.size_bytes / 1024).toFixed(1)} KB · {new Date(b.created_at).toLocaleString()}
+            </span>
+            <span className="row-actions">
+              <button className="btn btn-sm" disabled={busy} onClick={() => run(() => api.restoreBackup(workload.id, b.id), 'Backup restored.')}>Restore</button>
+              <button className="btn btn-sm btn-danger" disabled={busy} onClick={() => run(() => api.deleteBackup(workload.id, b.id), 'Backup deleted.')}>Delete</button>
+            </span>
+          </div>
+        ))
+      )}
+      <div className="row-actions" style={{ marginTop: 6 }}>
+        <input className="input" style={{ maxWidth: 200 }} placeholder="Backup name" value={name} onChange={(e) => setName(e.target.value)} aria-label="Backup name" />
+        <button
+          className="btn btn-sm btn-primary"
+          disabled={busy || (backups !== null && backups.length >= slots)}
+          onClick={() => run(() => api.createBackup(workload.id, name || 'backup'), 'Backup created.')}
+        >
+          Create backup
+        </button>
+      </div>
+      {msg && <p className="sub" style={{ marginTop: 6 }}>{msg}</p>}
+    </div>
   )
 }
 
@@ -504,8 +608,10 @@ export function NodesPage() {
   )
 }
 
-function WalletPage() {
+function WalletPage({ runtime, refresh }: { runtime: RuntimeStatus | null; refresh: () => void }) {
   const [data, setData] = useState<{ balances: Record<string, number>; entries: { id: number; currency: string; amount: number; reason: string; created_at: string }[] } | null>(null)
+  const [topTokens, setTopTokens] = useState(1)
+  const [topMsg, setTopMsg] = useState('')
   useEffect(() => {
     api.wallet().then(setData).catch(() => {})
   }, [])
@@ -517,10 +623,45 @@ function WalletPage() {
         <div className="stat"><div className="k">Tokens</div><div className="v">{data.balances.tokens ?? 0}</div><div className="s">runtime & membership</div></div>
         <div className="stat"><div className="k">Funds</div><div className="v">€{((data.balances.funds ?? 0) / 100).toFixed(2)}</div><div className="s">paid workloads</div></div>
       </div>
+      {runtime && (
+        <div className="card" data-testid="runtime-card">
+          <h3>Runtime — {formatRuntime(runtime.balance_seconds)} left</h3>
+          <p className="sub">
+            Containers and VMs burn 1 hour of Runtime per hour they exist ({runtime.vps_workloads} burning now,{' '}
+            {formatRuntime(runtime.burn_seconds_per_hour)}/hour). Game workloads don't burn Runtime — they use the
+            idle policy instead. At zero, VPS workloads stop; top up within the 3-day grace to restore them as-left,
+            after that they are deleted. Your tier ({runtime.tier}): 1 token = {formatRuntime(runtime.seconds_per_token)}.
+            {runtime.in_grace && (
+              <> <b>Runtime is empty — {runtime.held_workloads} workload(s) are held; grace ends {runtime.grace_ends_at ? new Date(runtime.grace_ends_at).toLocaleString() : ''}.</b></>
+            )}
+          </p>
+          <div className="row-actions" style={{ marginTop: 8 }}>
+            <input className="input" type="number" min={1} style={{ maxWidth: 110 }} value={topTokens} onChange={(e) => setTopTokens(Number(e.target.value))} aria-label="Tokens to spend" />
+            <button
+              className="btn btn-primary"
+              disabled={(data.balances.tokens ?? 0) < topTokens || topTokens < 1}
+              onClick={async () => {
+                setTopMsg('')
+                try {
+                  const r = await api.topUpRuntime(topTokens, `web-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+                  setTopMsg(r.idempotent_replay ? 'That top-up was already applied (no double charge).' : `Runtime topped up — balance is now ${formatRuntime(r.runtime.balance_seconds)}.`)
+                  api.wallet().then(setData).catch(() => {})
+                  refresh()
+                } catch (ex) {
+                  setTopMsg(ex instanceof Error ? ex.message : 'top-up failed')
+                }
+              }}
+            >
+              Spend tokens for Runtime
+            </button>
+          </div>
+          {topMsg && <p className="sub" style={{ marginTop: 8 }}>{topMsg}</p>}
+        </div>
+      )}
       <div className="card">
         <h3>Ledger (append-only)</h3>
         {data.entries.length === 0 ? (
-          <p className="sub">No entries yet. Credits and Tokens are earned via Discord and sponsored links (Phase 5); admins can grant in dev.</p>
+          <p className="sub">No entries yet. Credits and Tokens are earned via Discord and sponsored links (economy phase); admins can grant in dev.</p>
         ) : (
           <table className="table">
             <thead><tr><th>When</th><th>Currency</th><th>Amount</th><th>Reason</th></tr></thead>

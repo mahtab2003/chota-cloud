@@ -1,0 +1,45 @@
+# Single Cloud Platform — production-shaped stack.
+# STATUS (Phase 1): NOT boot-tested in the build VM (no Docker available
+# there) — syntax-reviewed only; boot it on a Docker host to verify.
+# PostgreSQL is the production database target; the Phase 1 repository layer
+# currently ships a SQLite driver for dev/tests — wiring the Postgres driver
+# behind the same Store interface is a Phase 2 task (see docs/PHASE0-1-REPORT.md).
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: scp
+      POSTGRES_USER: scp
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-scp-dev-password}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U scp"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ./api
+    environment:
+      SCP_ADDR: ":8080"
+      SCP_DB: "/data/scp.db"
+      SCP_ADMIN_PASSWORD: ${SCP_ADMIN_PASSWORD:-admin-dev-password}
+    volumes:
+      - api-data:/data
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ./web
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+
+volumes:
+  db-data:
+  api-data:

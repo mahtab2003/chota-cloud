@@ -1,0 +1,409 @@
+import { useCallback, useEffect, useState } from 'react'
+import { api, getToken, setToken, type Account, type Pool, type StandingEntry, type Suspension, type Workload } from './api'
+import PoolMeters from './components/PoolMeters'
+
+type Page = 'dashboard' | 'workloads' | 'wallet' | 'standing' | 'audit'
+const NAV: { id: Page; label: string; icon: string }[] = [
+  { id: 'dashboard', label: 'Dashboard', icon: '▦' },
+  { id: 'workloads', label: 'Workloads', icon: '⬢' },
+  { id: 'wallet', label: 'Wallet', icon: '◈' },
+  { id: 'standing', label: 'Standing', icon: '⚖' },
+  { id: 'audit', label: 'Activity', icon: '☰' },
+]
+
+function useCountdown(endsAt: string | null): string {
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    if (!endsAt) return
+    const t = setInterval(() => setTick((x) => x + 1), 1000)
+    return () => clearInterval(t)
+  }, [endsAt])
+  if (!endsAt) return ''
+  const ms = new Date(endsAt).getTime() - Date.now()
+  if (ms <= 0) return 'ending…'
+  const s = Math.floor(ms / 1000)
+  return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s remaining`
+}
+
+export default function App() {
+  const [account, setAccount] = useState<Account | null>(null)
+  const [booted, setBooted] = useState(false)
+  const [page, setPage] = useState<Page>('dashboard')
+  const [pool, setPool] = useState<Pool | null>(null)
+  const [suspension, setSuspension] = useState<Suspension | null>(null)
+  const [balances, setBalances] = useState<Record<string, number>>({})
+  const [workloads, setWorkloads] = useState<Workload[]>([])
+
+  const refresh = useCallback(async () => {
+    if (!getToken()) return
+    try {
+      const [me, p, w, wal] = await Promise.all([api.me(), api.pool(), api.workloads(), api.wallet()])
+      setAccount(me)
+      setPool(p.pool)
+      setSuspension(p.suspension)
+      setWorkloads(w.workloads)
+      setBalances(wal.balances)
+    } catch {
+      setToken(null)
+      setAccount(null)
+    }
+  }, [])
+
+  useEffect(() => {
+    refresh().finally(() => setBooted(true))
+    const t = setInterval(refresh, 15000) // live pool meters
+    return () => clearInterval(t)
+  }, [refresh])
+
+  if (!booted) return <div className="auth-wrap">Loading…</div>
+  if (!account) return <AuthScreen onAuth={refresh} />
+
+  const countdown = useCountdown(suspension?.ends_at ?? null)
+
+  return (
+    <div className="shell">
+      <aside className="sidebar">
+        <div className="brand">Single<span>Cloud</span></div>
+        {NAV.map((n) => (
+          <button key={n.id} className={`nav-item ${page === n.id ? 'active' : ''}`} onClick={() => setPage(n.id)}>
+            <span aria-hidden>{n.icon}</span> {n.label}
+          </button>
+        ))}
+        <div className="sidebar-spacer" />
+        {pool && <PoolMeters pool={pool} balances={balances} />}
+      </aside>
+
+      <div className="main">
+        <header className="topbar">
+          <h1>{NAV.find((n) => n.id === page)?.label}</h1>
+          <div className="spacer" />
+          <span className="user-chip">
+            {account.username} · {account.role}
+            {account.discord_linked ? ` · Discord: ${account.discord_username}` : ''}
+          </span>
+          <button
+            className="btn btn-sm"
+            onClick={async () => {
+              await api.logout().catch(() => {})
+              setToken(null)
+              setAccount(null)
+            }}
+          >
+            Log out
+          </button>
+        </header>
+
+        <main className="content">
+          {suspension && (
+            <div className="banner" role="alert">
+              <h3>Account suspended</h3>
+              <p>
+                {suspension.reason} — workloads are suspended. Automatic restore at{' '}
+                {new Date(suspension.ends_at).toLocaleTimeString()} ({countdown}).
+              </p>
+            </div>
+          )}
+          {page === 'dashboard' && (
+            <Dashboard pool={pool} balances={balances} workloads={workloads} account={account} refresh={refresh} go={setPage} />
+          )}
+          {page === 'workloads' && <WorkloadsPage workloads={workloads} refresh={refresh} suspended={!!suspension} />}
+          {page === 'wallet' && <WalletPage />}
+          {page === 'standing' && <StandingPage />}
+          {page === 'audit' && <AuditPage />}
+        </main>
+      </div>
+
+      <nav className="bottom-nav" aria-label="Mobile">
+        {NAV.map((n) => (
+          <button key={n.id} className={page === n.id ? 'active' : ''} onClick={() => setPage(n.id)}>
+            <span aria-hidden style={{ fontSize: 17 }}>{n.icon}</span>
+            {n.label}
+          </button>
+        ))}
+      </nav>
+    </div>
+  )
+}
+
+function AuthScreen({ onAuth }: { onAuth: () => void }) {
+  const [mode, setMode] = useState<'login' | 'register'>('register')
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    setErr('')
+    try {
+      const r = mode === 'register' ? await api.register(username, password) : await api.login(username, password)
+      setToken(r.token)
+      onAuth()
+    } catch (ex) {
+      setErr(ex instanceof Error ? ex.message : 'failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="auth-wrap">
+      <form className="auth-card" onSubmit={submit}>
+        <h1>SingleCloud</h1>
+        <p>One account, one pool, every workload. New accounts start with 1 core CPU · 1 GB RAM · 10 GB disk.</p>
+        <label className="field">
+          Username
+          <input className="input" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required />
+        </label>
+        <label className="field">
+          Password
+          <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
+        </label>
+        {err && <div className="error">{err}</div>}
+        <button className="btn btn-primary" style={{ width: '100%' }} disabled={busy}>
+          {mode === 'register' ? 'Create account' : 'Log in'}
+        </button>
+        <button
+          type="button"
+          className="btn"
+          style={{ width: '100%', marginTop: 8 }}
+          onClick={() => setMode(mode === 'register' ? 'login' : 'register')}
+        >
+          {mode === 'register' ? 'I already have an account' : 'Create a new account'}
+        </button>
+      </form>
+    </div>
+  )
+}
+
+function Dashboard({
+  pool,
+  balances,
+  workloads,
+  account,
+  refresh,
+  go,
+}: {
+  pool: Pool | null
+  balances: Record<string, number>
+  workloads: Workload[]
+  account: Account
+  refresh: () => void
+  go: (p: Page) => void
+}) {
+  const [discord, setDiscord] = useState('')
+  const [msg, setMsg] = useState('')
+  const running = workloads.filter((w) => w.state === 'running').length
+  return (
+    <>
+      <div className="stat-grid">
+        <div className="stat"><div className="k">Workloads</div><div className="v">{workloads.length}</div><div className="s">{running} running</div></div>
+        <div className="stat"><div className="k">CPU free</div><div className="v">{pool?.free_cpu_percent ?? '–'}%</div><div className="s">of {pool?.total_cpu_percent ?? '–'}%</div></div>
+        <div className="stat"><div className="k">Memory free</div><div className="v">{pool?.free_ram_mb ?? '–'} MB</div><div className="s">of {pool?.total_ram_mb ?? '–'} MB</div></div>
+        <div className="stat"><div className="k">Tokens</div><div className="v">{balances.tokens ?? 0}</div><div className="s">Credits {balances.credits ?? 0} · Funds €{((balances.funds ?? 0) / 100).toFixed(2)}</div></div>
+      </div>
+
+      <div className="card">
+        <h3>Discord link {account.discord_linked ? '— active (+1 GB RAM)' : ''}</h3>
+        <p className="sub">
+          Linking Discord adds +1 GB RAM to your pool. (Phase 1: simulated OAuth — no real Discord app exists yet; the pool effect is real.)
+        </p>
+        {!account.discord_linked ? (
+          <div className="row-actions">
+            <input className="input" style={{ maxWidth: 260 }} placeholder="Discord username" value={discord} onChange={(e) => setDiscord(e.target.value)} />
+            <button
+              className="btn btn-primary"
+              onClick={async () => {
+                try {
+                  await api.linkDiscord(discord)
+                  setMsg('Discord linked — +1 GB RAM added to your pool.')
+                  refresh()
+                } catch (ex) {
+                  setMsg(ex instanceof Error ? ex.message : 'failed')
+                }
+              }}
+            >
+              Link Discord
+            </button>
+          </div>
+        ) : (
+          <div className="row-actions">
+            <button
+              className="btn"
+              onClick={async () => {
+                await api.unlinkDiscord()
+                setMsg('Discord unlinked — RAM bonus removed.')
+                refresh()
+              }}
+            >
+              Unlink {account.discord_username}
+            </button>
+          </div>
+        )}
+        {msg && <p className="sub" style={{ marginTop: 8 }}>{msg}</p>}
+      </div>
+
+      <div className="card">
+        <h3>Your workloads</h3>
+        {workloads.length === 0 ? (
+          <p className="sub">Nothing yet. Create your first workload — it spends from the same pool you see in the sidebar.</p>
+        ) : (
+          <p className="sub">{workloads.length} workload(s) — manage them on the Workloads page.</p>
+        )}
+        <div className="row-actions">
+          <button className="btn btn-primary" onClick={() => go('workloads')}>Open workloads</button>
+        </div>
+      </div>
+    </>
+  )
+}
+
+function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Workload[]; refresh: () => void; suspended: boolean }) {
+  const [name, setName] = useState('')
+  const [kind, setKind] = useState('container')
+  const [cpu, setCpu] = useState(25)
+  const [ram, setRam] = useState(256)
+  const [disk, setDisk] = useState(1024)
+  const [err, setErr] = useState('')
+
+  const act = async (fn: () => Promise<unknown>) => {
+    setErr('')
+    try {
+      await fn()
+      refresh()
+    } catch (ex) {
+      setErr(ex instanceof Error ? ex.message : 'failed')
+    }
+  }
+
+  return (
+    <>
+      <div className="card">
+        <h3>Create workload</h3>
+        <p className="sub">Checked against your pool before anything is provisioned. VMs reserve at 2× — on a starter pool a small VM can use the whole pool.</p>
+        <div className="form-grid" style={{ marginTop: 10 }}>
+          <label className="field">Name<input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="my-server" /></label>
+          <label className="field">Kind
+            <select className="select" value={kind} onChange={(e) => setKind(e.target.value)}>
+              <option value="game">Game / app</option>
+              <option value="container">Container (LXC)</option>
+              <option value="vm">VM (KVM, 2×)</option>
+            </select>
+          </label>
+          <label className="field">CPU %<input className="input" type="number" value={cpu} onChange={(e) => setCpu(Number(e.target.value))} /></label>
+          <label className="field">RAM MB<input className="input" type="number" value={ram} onChange={(e) => setRam(Number(e.target.value))} /></label>
+          <label className="field">Disk MB<input className="input" type="number" value={disk} onChange={(e) => setDisk(Number(e.target.value))} /></label>
+        </div>
+        {err && <div className="error">{err}</div>}
+        <button
+          className="btn btn-primary"
+          disabled={suspended}
+          onClick={() => act(() => api.createWorkload({ name, kind, cpu_percent: cpu, ram_mb: ram, disk_mb: disk }))}
+        >
+          Create
+        </button>
+        {suspended && <p className="sub" style={{ marginTop: 8 }}>Creation is blocked while the account is suspended.</p>}
+      </div>
+
+      <div className="cards">
+        {workloads.map((w) => (
+          <div className="card" key={w.id}>
+            <h3>{w.name} <span className={`badge ${w.state}`}>{w.state}</span></h3>
+            <p className="sub">
+              {w.kind} · {w.cpu_percent}% CPU · {w.ram_mb} MB RAM · {w.disk_mb} MB disk
+              {w.kind === 'vm' ? ' (reserves 2×)' : ''}
+            </p>
+            <div className="row-actions">
+              <button className="btn btn-sm" disabled={w.state !== 'stopped'} onClick={() => act(() => api.startWorkload(w.id))}>Start</button>
+              <button className="btn btn-sm" disabled={w.state !== 'running'} onClick={() => act(() => api.stopWorkload(w.id))}>Stop</button>
+              <button className="btn btn-sm btn-danger" disabled={w.state === 'suspended'} onClick={() => act(() => api.deleteWorkload(w.id))}>Delete</button>
+            </div>
+          </div>
+        ))}
+        {workloads.length === 0 && <div className="card"><h3>No workloads</h3><p className="sub">Create one above.</p></div>}
+      </div>
+    </>
+  )
+}
+
+function WalletPage() {
+  const [data, setData] = useState<{ balances: Record<string, number>; entries: { id: number; currency: string; amount: number; reason: string; created_at: string }[] } | null>(null)
+  useEffect(() => {
+    api.wallet().then(setData).catch(() => {})
+  }, [])
+  if (!data) return <div className="card">Loading wallet…</div>
+  return (
+    <>
+      <div className="stat-grid">
+        <div className="stat"><div className="k">Credits</div><div className="v">{data.balances.credits ?? 0}</div><div className="s">permanent resources</div></div>
+        <div className="stat"><div className="k">Tokens</div><div className="v">{data.balances.tokens ?? 0}</div><div className="s">runtime & membership</div></div>
+        <div className="stat"><div className="k">Funds</div><div className="v">€{((data.balances.funds ?? 0) / 100).toFixed(2)}</div><div className="s">paid workloads</div></div>
+      </div>
+      <div className="card">
+        <h3>Ledger (append-only)</h3>
+        {data.entries.length === 0 ? (
+          <p className="sub">No entries yet. Credits and Tokens are earned via Discord and sponsored links (Phase 5); admins can grant in dev.</p>
+        ) : (
+          <table className="table">
+            <thead><tr><th>When</th><th>Currency</th><th>Amount</th><th>Reason</th></tr></thead>
+            <tbody>
+              {data.entries.map((e) => (
+                <tr key={e.id}>
+                  <td>{new Date(e.created_at).toLocaleString()}</td>
+                  <td>{e.currency}</td>
+                  <td className={e.amount >= 0 ? 'pos' : 'neg'}>{e.amount >= 0 ? '+' : ''}{e.amount}</td>
+                  <td>{e.reason}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </>
+  )
+}
+
+function StandingPage() {
+  const [data, setData] = useState<{ standing: StandingEntry[]; active_suspension: Suspension | null } | null>(null)
+  useEffect(() => {
+    api.standing().then(setData).catch(() => {})
+  }, [])
+  if (!data) return <div className="card">Loading standing…</div>
+  return (
+    <div className="card">
+      <h3>Account standing</h3>
+      {data.active_suspension ? (
+        <p className="sub">Currently suspended: {data.active_suspension.reason} (until {new Date(data.active_suspension.ends_at).toLocaleString()})</p>
+      ) : (
+        <p className="sub">All good — no active suspension.</p>
+      )}
+      {data.standing.map((e) => (
+        <p className="sub" key={e.id} style={{ marginTop: 8 }}>
+          <span className="badge">{e.kind}</span> {e.reason} — {new Date(e.created_at).toLocaleString()}
+        </p>
+      ))}
+    </div>
+  )
+}
+
+function AuditPage() {
+  const [rows, setRows] = useState<{ id: number; action: string; detail: string; created_at: string }[]>([])
+  useEffect(() => {
+    api.audit().then((r) => setRows(r.audit)).catch(() => {})
+  }, [])
+  return (
+    <div className="card">
+      <h3>Activity (audit log)</h3>
+      {rows.length === 0 && <p className="sub">No activity recorded yet.</p>}
+      <table className="table">
+        <thead><tr><th>When</th><th>Action</th><th>Detail</th></tr></thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.id}><td>{new Date(r.created_at).toLocaleString()}</td><td>{r.action}</td><td>{r.detail}</td></tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}

@@ -24,9 +24,14 @@ for (const w of widths) {
   await page.waitForSelector('.stat-grid', { timeout: 15000 })
   if (w > 639) await page.waitForSelector('[data-testid="pool-meters"]', { state: 'visible', timeout: 15000 })
   await page.screenshot({ path: `${out}/dashboard-${w}.png`, fullPage: true })
-  // Workloads page.
+  // Workloads page. Phase 3: switch the create form to Game/app so the
+  // template picker is visible in the capture.
   const navLabel = w <= 639 ? '.bottom-nav button:has-text("Workloads")' : '.nav-item:has-text("Workloads")'
   await page.click(navLabel)
+  await page.waitForSelector('.form-grid select', { timeout: 15000 })
+  await page.locator('.form-grid select').first().selectOption('game')
+  await page.waitForSelector('[data-testid="template-picker"]', { timeout: 15000 })
+  await page.locator('[data-testid="template-picker"]').selectOption('minecraft-paper')
   await page.waitForTimeout(600)
   await page.screenshot({ path: `${out}/workloads-${w}.png`, fullPage: true })
   // Phase 2: admin Nodes page. Log out, log in as the seeded admin,

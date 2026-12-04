@@ -34,6 +34,13 @@ for (const w of widths) {
   await page.locator('[data-testid="template-picker"]').selectOption('minecraft-paper')
   await page.waitForTimeout(600)
   await page.screenshot({ path: `${out}/workloads-${w}.png`, fullPage: true })
+  // Phase 4: switch the create form to VM (KVM) so the VM template
+  // picker + cloud-init fields are visible in their own capture.
+  await page.locator('.form-grid select').first().selectOption('vm')
+  await page.waitForSelector('[data-testid="vm-template-picker"]', { timeout: 15000 })
+  await page.locator('[data-testid="vm-template-picker"]').selectOption('debian-13')
+  await page.waitForTimeout(600)
+  await page.screenshot({ path: `${out}/workloads-vm-${w}.png`, fullPage: true })
   // Phase 2: admin Nodes page. Log out, log in as the seeded admin,
   // capture the fleet view (nodes are registered via the API beforehand).
   await page.click('button:has-text("Log out")')

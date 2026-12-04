@@ -4,8 +4,9 @@ One brand, one account, one panel, one shared resource pool, one wallet —
 game/app servers, LXC containers and KVM VMs in a single panel, modelled on
 the Zaleris / plugged.host / switched.cloud study (Plan v2).
 
-**Status: Phase 3 built and tested** (Phases 0–2: foundation, Proxmox LXC,
-Postgres, node registry). See [`docs/PHASE3-REPORT.md`](docs/PHASE3-REPORT.md)
+**Status: Phase 4 built and tested** (Phases 0–3: foundation, Proxmox LXC,
+Postgres, node registry, Docker node agent). See
+[`docs/PHASE4-REPORT.md`](docs/PHASE4-REPORT.md)
 (and the earlier phase reports) for exact test evidence, what is real vs
 simulated, and honest limits.
 
@@ -89,6 +90,23 @@ the platform allocates host ports (20000–29999) per workload. The
 Docker client is real Engine-API code tested against an in-repo
 **fake** Docker API — it has **not** run against a real Docker daemon
 yet (later gate; no daemon exists in the build VM).
+
+**Phase 4** extends the Proxmox driver to **KVM/QEMU virtual machines**
+(same driver instance; provider IDs distinguish the kinds: `pve:` = LXC,
+`pveq:` = QEMU). The primary path **clones an operator-prepared template**
+on the node, then applies the requested size (the VM gets exactly what was
+requested — the 2× charge is pool-side only), cloud-init user/password/SSH
+keys (the password is write-only: passed to the node, never stored), and a
+boot-disk resize when the request exceeds the template's disk. With no
+template configured it falls back to a direct create (fresh disk + optional
+ISO from the driver's `VMISO` setting). VMs route **only** to Proxmox
+nodes — never to Docker agents; with no Proxmox node online they fall back
+to the mock driver and the panel badges them as such. A **VM template
+catalogue** (`GET /api/vm-templates`: Debian 13, Ubuntu 24.04) drives the
+create flow; template VMIDs (9001/9002) are placeholders the operator must
+match with real templates on their nodes. Like LXC, the KVM path is real
+driver code tested against the in-repo **fake** Proxmox API — **not** yet
+run against a real Proxmox node (owner-side gate).
 
 Run an agent (on a node with a Docker daemon on TCP):
 

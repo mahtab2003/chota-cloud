@@ -4,9 +4,10 @@ One brand, one account, one panel, one shared resource pool, one wallet —
 game/app servers, LXC containers and KVM VMs in a single panel, modelled on
 the Zaleris / plugged.host / switched.cloud study (Plan v2).
 
-**Status: Phase 0 + Phase 1 built and tested.** See
-[`docs/PHASE0-1-REPORT.md`](docs/PHASE0-1-REPORT.md) for exact test evidence,
-what is real vs simulated, and honest limits.
+**Status: Phase 3 built and tested** (Phases 0–2: foundation, Proxmox LXC,
+Postgres, node registry). See [`docs/PHASE3-REPORT.md`](docs/PHASE3-REPORT.md)
+(and the earlier phase reports) for exact test evidence, what is real vs
+simulated, and honest limits.
 
 ## Owner decisions baked in (DECIDED, Plan v2)
 
@@ -70,18 +71,48 @@ node task fails. It is tested end-to-end against an in-repo **fake**
 Proxmox API server — it has **not** run against a real Proxmox node yet
 (owner-side gate). Containers route to Proxmox automatically when a
 registered Proxmox node is online (see Nodes); the create form's Engine
-selector can force Mock or Proxmox. KVM and the Docker node agent remain
-later phases.
+selector can force Mock or Proxmox.
 
-## Nodes (Phase 2)
+**Phase 3** adds the **Docker node agent** for game/app workloads: a
+separate binary (`api/cmd/agent`) that runs on a workload node, serves
+the lifecycle API the panel pushes to (`api/internal/agentproto`),
+executes it against the **Docker Engine API** (image pull, container
+create with the reservation's CPU/RAM limits, allocated port bindings
+and template env, start/stop/delete, log tail), and pushes heartbeats
+to the panel. Game/app workloads route to an online agent node
+automatically (Engine selector can force Mock or Docker agent); the
+mock driver remains the fallback when no agent node is online. A
+**template catalogue** (`GET /api/templates`: Minecraft Java (Paper),
+Minecraft Bedrock, Node.js app, Python app) drives the create flow —
+templates carry image, container ports, env and minimum/default sizes;
+the platform allocates host ports (20000–29999) per workload. The
+Docker client is real Engine-API code tested against an in-repo
+**fake** Docker API — it has **not** run against a real Docker daemon
+yet (later gate; no daemon exists in the build VM).
 
-Admins register fleet nodes (`POST /api/admin/nodes` — driver `mock` or
-`proxmox`, endpoint + Proxmox node name + API token, capacity). The
-response returns a per-node **heartbeat secret exactly once**; node
-agents report usage with it (`POST /api/nodes/{id}/heartbeat`, header
-`X-Node-Secret`). Status (online/offline) is derived from heartbeat age
-(90 s window) and shown in the panel's admin **Nodes** page. Proxmox API
-tokens are stored in the nodes table — a secrets vault is future work.
+Run an agent (on a node with a Docker daemon on TCP):
+
+```bash
+cd api && go build -o scp-agent ./cmd/agent
+SCP_PANEL_URL=http://panel:8080 SCP_NODE_ID=<registry id> \
+SCP_AGENT_SECRET=<secret from registration> \
+SCP_DOCKER_URL=http://127.0.0.1:2375 ./scp-agent   # listens on :9100
+```
+
+## Nodes (Phase 2 + 3)
+
+Admins register fleet nodes (`POST /api/admin/nodes` — driver `mock`,
+`proxmox` or `agent`, endpoint + credentials, capacity). The response
+returns a per-node **heartbeat secret exactly once**; node agents
+report usage with it (`POST /api/nodes/{id}/heartbeat`, header
+`X-Node-Secret`). For `agent` nodes the admin supplies the agent secret
+at registration (in `api_token`): the same secret authenticates the
+agent's heartbeats **and** the panel's lifecycle calls to the agent,
+and only its hash is used for heartbeat verification; the plaintext is
+stored in the nodes table like Proxmox API tokens — a secrets vault is
+future work. Status (online/offline) is derived from heartbeat age
+(90 s window) and shown in the panel's admin **Nodes** page, where
+Proxmox and Docker agent nodes appear side by side.
 
 ## Database
 

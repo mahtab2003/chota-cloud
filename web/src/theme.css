@@ -154,6 +154,21 @@ label.field .input, label.field .select { margin-top: 5px; }
 
 .bottom-nav { display: none; }
 
+/* Icon pass: lucide icons inherit currentColor; these utilities keep
+   them aligned with the text they sit next to. */
+.with-icon { display: inline-flex; align-items: center; gap: 6px; }
+.icon-inline { vertical-align: -3px; margin-right: 5px; }
+.icon-line { display: flex; align-items: flex-start; gap: 7px; }
+.icon-line > svg { flex: 0 0 auto; margin-top: 2px; }
+.nav-item > svg { flex: 0 0 auto; }
+/* Hamburger: mobile only (shown in the <640px block below). */
+.menu-btn { display: none; }
+/* User row rendered only inside the mobile drawer. */
+.drawer-user {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);
+}
+
 /* ---------- responsive ---------- */
 @media (max-width: 1023px) {
   :root { --sidebar-w: 208px; }
@@ -162,6 +177,45 @@ label.field .input, label.field .select { margin-top: 5px; }
 @media (max-width: 639px) {
   .shell { grid-template-columns: 1fr; }
   .sidebar { display: none; }
+  /* Hamburger trigger for the offcanvas sidebar. */
+  .menu-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 44px; padding: 4px 10px; margin-left: -8px;
+  }
+  /* Offcanvas sidebar: the SAME .sidebar content, slid in from the
+     left above the bottom nav (z 40/41 > bottom nav 20 > topbar 5). */
+  .drawer-backdrop {
+    position: fixed; inset: 0; z-index: 40;
+    background: rgba(3, 5, 9, 0.62);
+    animation: backdrop-in 0.25s ease;
+  }
+  .sidebar.offcanvas {
+    display: flex; position: fixed; top: 0; left: 0; bottom: 0;
+    height: 100dvh; width: min(84vw, 300px); z-index: 41;
+    overflow-y: auto; overscroll-behavior: contain;
+    padding-bottom: calc(18px + env(safe-area-inset-bottom));
+    box-shadow: 24px 0 48px rgba(0, 0, 0, 0.45);
+    animation: offcanvas-in 0.28s cubic-bezier(0.32, 0.72, 0.24, 1);
+  }
+  .drawer-close {
+    position: absolute; top: 12px; right: 12px;
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 36px; height: 36px; min-height: 36px; padding: 0;
+    border-radius: var(--radius-sm); border: 1px solid var(--border);
+    background: var(--surface-2); color: var(--text); cursor: pointer;
+  }
+  .drawer-close:hover { background: var(--surface-3); }
+  @keyframes offcanvas-in {
+    from { transform: translateX(-102%); }
+    to { transform: translateX(0); }
+  }
+  @keyframes backdrop-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .sidebar.offcanvas, .drawer-backdrop { animation: none; }
+  }
   .content { padding: 14px 14px calc(var(--bottomnav-h) + 18px); }
   .btn, .nav-item { min-height: 44px; } /* 44px touch targets */
   .btn-sm { min-height: 40px; }

@@ -1,21 +1,26 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Activity, ArrowLeft, Banknote, Boxes, CirclePause, Gift, Hourglass, LayoutDashboard, Menu, Scale, Server, Settings, Star, Store, Ticket, Wallet, X, type LucideIcon } from 'lucide-react'
 import { api, engineLabel, formatRuntime, getToken, paidPriceCents, setToken, type Account, type AdminAccountRow, type AdminAuditEntry, type BackupInfo, type BannerSlot, type ClaimCentreState, type MembershipStatus, type MoneyConfig, type NodeInfo, type PaymentInfo, type PlatformStats, type Pool, type RuntimeStatus, type SnapshotInfo, type StandingEntry, type StatusInfo, type StoreItem, type StorePurchase, type Suspension, type TemplateInfo, type TicketInfo, type TicketMessage, type VMTemplateInfo, type Workload } from './api'
 import PoolMeters, { Meter } from './components/PoolMeters'
 
 type Page = 'dashboard' | 'workloads' | 'wallet' | 'membership' | 'store' | 'claims' | 'standing' | 'audit' | 'nodes' | 'tickets' | 'admin' | 'status' | 'terms' | 'privacy' | 'aup'
-const NAV: { id: Page; label: string; icon: string }[] = [
-  { id: 'dashboard', label: 'Dashboard', icon: '▦' },
-  { id: 'workloads', label: 'Workloads', icon: '⬢' },
-  { id: 'wallet', label: 'Wallet', icon: '◈' },
-  { id: 'membership', label: 'Membership', icon: '★' },
-  { id: 'store', label: 'Store', icon: '✚' },
-  { id: 'claims', label: 'Claim Centre', icon: '🎁' },
-  { id: 'tickets', label: 'Tickets', icon: '✉' },
-  { id: 'standing', label: 'Standing', icon: '⚖' },
-  { id: 'audit', label: 'Activity', icon: '☰' },
+// Icons are lucide-react components (currentColor, theme-tinted).
+// Never put emoji / pictographic glyphs in UI chrome — the
+// no-emoji guard test (src/no-emoji.test.ts) fails the suite if one
+// creeps back in.
+const NAV: { id: Page; label: string; icon: LucideIcon }[] = [
+  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { id: 'workloads', label: 'Workloads', icon: Boxes },
+  { id: 'wallet', label: 'Wallet', icon: Wallet },
+  { id: 'membership', label: 'Membership', icon: Star },
+  { id: 'store', label: 'Store', icon: Store },
+  { id: 'claims', label: 'Claim Centre', icon: Gift },
+  { id: 'tickets', label: 'Tickets', icon: Ticket },
+  { id: 'standing', label: 'Standing', icon: Scale },
+  { id: 'audit', label: 'Activity', icon: Activity },
 ]
-const NODES_NAV: { id: Page; label: string; icon: string } = { id: 'nodes', label: 'Nodes', icon: '▤' }
-const ADMIN_NAV: { id: Page; label: string; icon: string } = { id: 'admin', label: 'Admin', icon: '⚙' }
+const NODES_NAV: { id: Page; label: string; icon: LucideIcon } = { id: 'nodes', label: 'Nodes', icon: Server }
+const ADMIN_NAV: { id: Page; label: string; icon: LucideIcon } = { id: 'admin', label: 'Admin', icon: Settings }
 const PAGE_TITLES: Partial<Record<Page, string>> = { status: 'Service status', terms: 'Terms of Service', privacy: 'Privacy Policy', aup: 'Acceptable Use Policy' }
 
 function useCountdown(endsAt: string | null): string {
@@ -43,6 +48,31 @@ export default function App() {
   const [workloads, setWorkloads] = useState<Workload[]>([])
   const [ticketUnread, setTicketUnread] = useState(0)
   const [publicPage, setPublicPage] = useState<Page | null>(null)
+  // Mobile offcanvas sidebar (<640px): the hamburger in the topbar
+  // opens the full sidebar as a drawer. Desktop/tablet never open it.
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const menuBtnRef = useRef<HTMLButtonElement | null>(null)
+  const drawerRef = useRef<HTMLElement | null>(null)
+  const closeDrawer = useCallback(() => setDrawerOpen(false), [])
+
+  useEffect(() => {
+    if (!drawerOpen) return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden' // body scroll locked while open
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDrawerOpen(false)
+    }
+    document.addEventListener('keydown', onKey)
+    // Focus moves into the drawer (its close button is first).
+    drawerRef.current
+      ?.querySelector<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')
+      ?.focus()
+    return () => {
+      document.body.style.overflow = prevOverflow
+      document.removeEventListener('keydown', onKey)
+      menuBtnRef.current?.focus() // focus returns to the trigger
+    }
+  }, [drawerOpen])
 
   const refresh = useCallback(async () => {
     if (!getToken()) return
@@ -81,28 +111,97 @@ export default function App() {
   const nav = account.role === 'admin' ? [...NAV, ADMIN_NAV, NODES_NAV] : NAV
   const badgeFor = (id: Page) => ((id === 'tickets' || id === 'admin') && ticketUnread > 0 ? ticketUnread : 0)
 
-  return (
-    <div className="shell">
-      <aside className="sidebar">
+  const logout = async () => {
+    await api.logout().catch(() => {})
+    setToken(null)
+    setAccount(null)
+  }
+
+  // ONE sidebar content definition, rendered by both the desktop
+  // <aside> and the mobile offcanvas drawer — the two can never drift.
+  const sidebarContent = (onNavigate?: () => void) => {
+    const goTo = (p: Page) => {
+      setPage(p)
+      onNavigate?.()
+    }
+    return (
+      <>
         <div className="brand">Single<span>Cloud</span></div>
         {nav.map((n) => (
-          <button key={n.id} className={`nav-item ${page === n.id ? 'active' : ''}`} onClick={() => setPage(n.id)}>
-            <span aria-hidden>{n.icon}</span> {n.label}
+          <button key={n.id} className={`nav-item ${page === n.id ? 'active' : ''}`} onClick={() => goTo(n.id)}>
+            <n.icon size={18} strokeWidth={2} aria-hidden="true" /> {n.label}
             {badgeFor(n.id) > 0 && <span className="nav-badge" aria-label={`${badgeFor(n.id)} unread ticket messages`}>{badgeFor(n.id)}</span>}
           </button>
         ))}
         <div className="sidebar-spacer" />
         {pool && <PoolMeters pool={pool} balances={balances} runtime={runtime} />}
         <div className="footer-links">
-          <button onClick={() => setPage('status')}>Status</button>
-          <button onClick={() => setPage('terms')}>Terms</button>
-          <button onClick={() => setPage('privacy')}>Privacy</button>
-          <button onClick={() => setPage('aup')}>AUP</button>
+          <button onClick={() => goTo('status')}>Status</button>
+          <button onClick={() => goTo('terms')}>Terms</button>
+          <button onClick={() => goTo('privacy')}>Privacy</button>
+          <button onClick={() => goTo('aup')}>AUP</button>
         </div>
+        {onNavigate && (
+          // Drawer only: on mobile the topbar's user chip + Log out
+          // sit behind the backdrop, so the drawer carries its own
+          // user row. (Desktop keeps them in the topbar.)
+          <div className="drawer-user">
+            <span className="user-chip">
+              {account.username} · {account.role} · {account.tier ?? 'free'}
+            </span>
+            <button
+              className="btn btn-sm"
+              onClick={async () => {
+                onNavigate()
+                await logout()
+              }}
+            >
+              Log out
+            </button>
+          </div>
+        )}
+      </>
+    )
+  }
+
+  return (
+    <div className="shell">
+      <aside className="sidebar">
+        {sidebarContent()}
       </aside>
+
+      {drawerOpen && (
+        <div className="drawer-root">
+          <div className="drawer-backdrop" data-testid="drawer-backdrop" onClick={closeDrawer} />
+          <aside
+            className="sidebar offcanvas"
+            id="mobile-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Menu"
+            ref={drawerRef}
+          >
+            <button type="button" className="drawer-close" aria-label="Close menu" onClick={closeDrawer}>
+              <X size={20} aria-hidden="true" />
+            </button>
+            {sidebarContent(closeDrawer)}
+          </aside>
+        </div>
+      )}
 
       <div className="main">
         <header className="topbar">
+          <button
+            type="button"
+            ref={menuBtnRef}
+            className="btn menu-btn"
+            aria-label="Open menu"
+            aria-expanded={drawerOpen}
+            aria-controls="mobile-drawer"
+            onClick={() => setDrawerOpen(true)}
+          >
+            <Menu size={20} aria-hidden="true" />
+          </button>
           <h1>{nav.find((n) => n.id === page)?.label ?? PAGE_TITLES[page] ?? ''}</h1>
           <div className="spacer" />
           <span className="user-chip">
@@ -110,14 +209,7 @@ export default function App() {
             {account.review_state === 'review' ? ' · under review' : ''}
             {account.discord_linked ? ` · Discord: ${account.discord_username}` : ''}
           </span>
-          <button
-            className="btn btn-sm"
-            onClick={async () => {
-              await api.logout().catch(() => {})
-              setToken(null)
-              setAccount(null)
-            }}
-          >
+          <button className="btn btn-sm" onClick={logout}>
             Log out
           </button>
         </header>
@@ -162,7 +254,7 @@ export default function App() {
       <nav className="bottom-nav" aria-label="Mobile">
         {nav.map((n) => (
           <button key={n.id} className={page === n.id ? 'active' : ''} onClick={() => setPage(n.id)}>
-            <span aria-hidden style={{ fontSize: 17 }}>{n.icon}</span>
+            <n.icon size={20} strokeWidth={2} aria-hidden="true" />
             {n.label}
             {badgeFor(n.id) > 0 && <span className="nav-badge">{badgeFor(n.id)}</span>}
           </button>
@@ -235,7 +327,7 @@ function PublicShell({ title, onBack, children }: { title?: string; onBack: () =
   return (
     <div className="auth-wrap" style={{ alignItems: 'flex-start', overflowY: 'auto' }}>
       <div style={{ width: '100%', maxWidth: 860, margin: '24px auto' }}>
-        <button className="btn btn-sm" onClick={onBack}>← Back to sign in</button>
+        <button className="btn btn-sm with-icon" onClick={onBack}><ArrowLeft size={15} aria-hidden="true" /> Back to sign in</button>
         <h1 style={{ margin: '14px 0' }}>{title}</h1>
         {children}
       </div>
@@ -546,7 +638,7 @@ export function WorkloadsPage({ workloads, refresh, suspended, balances }: { wor
             </p>
             {w.paid && (
               <p className="sub" data-testid="paid-billing">
-                💶 <b>€{((w.price_cents ?? 0) / 100).toFixed(2)} / month</b> from Funds
+                <Banknote size={15} className="icon-inline" aria-hidden="true" /><b>€{((w.price_cents ?? 0) / 100).toFixed(2)} / month</b> from Funds
                 {w.billing_state === 'active' && w.next_charge_at && <> · renews {new Date(w.next_charge_at).toLocaleDateString()}</>}
                 {w.billing_state === 'past_due' && (
                   <> · <b>Payment failed — this workload is stopped and will be deleted
@@ -566,9 +658,12 @@ export function WorkloadsPage({ workloads, refresh, suspended, balances }: { wor
               </p>
             )}
             {w.state === 'queued' && (
-              <p className="sub" data-testid="queue-line">
-                ⏳ In the start queue{w.queue_position ? <> — position <b>{w.queue_position}</b></> : ''}. It starts
-                automatically when capacity frees; your pool reservation is already held.
+              <p className="sub icon-line" data-testid="queue-line">
+                <Hourglass size={15} aria-hidden="true" />
+                <span>
+                  In the start queue{w.queue_position ? <> — position <b>{w.queue_position}</b></> : ''}. It starts
+                  automatically when capacity frees; your pool reservation is already held.
+                </span>
               </p>
             )}
             {w.kind === 'game' && !w.paid && w.state !== 'queued' && (w.idle_seconds ?? 0) > 0 && (
@@ -582,8 +677,9 @@ export function WorkloadsPage({ workloads, refresh, suspended, balances }: { wor
               </p>
             )}
             {w.runtime_hold && (
-              <p className="sub">
-                ⏸ Held — Runtime is empty. Top up Runtime from the Wallet to restore it as it was left.
+              <p className="sub icon-line">
+                <CirclePause size={15} aria-hidden="true" />
+                <span>Held — Runtime is empty. Top up Runtime from the Wallet to restore it as it was left.</span>
               </p>
             )}
             <div className="row-actions">

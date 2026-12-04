@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, engineLabel, getToken, setToken, type Account, type NodeInfo, type Pool, type StandingEntry, type Suspension, type TemplateInfo, type Workload } from './api'
+import { api, engineLabel, getToken, setToken, type Account, type NodeInfo, type Pool, type StandingEntry, type Suspension, type TemplateInfo, type VMTemplateInfo, type Workload } from './api'
 import PoolMeters, { Meter } from './components/PoolMeters'
 
 type Page = 'dashboard' | 'workloads' | 'wallet' | 'standing' | 'audit' | 'nodes'
@@ -287,6 +287,25 @@ export function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Wo
       setDisk(t.default_disk_mb)
     }
   }
+  // Phase 4: VM (KVM) template catalogue + picker, cloud-init identity.
+  const [vmTemplates, setVMTemplates] = useState<VMTemplateInfo[]>([])
+  const [vmTemplateId, setVMTemplateId] = useState('')
+  const [ciUser, setCIUser] = useState('')
+  const [ciPassword, setCIPassword] = useState('')
+  const [sshKeys, setSSHKeys] = useState('')
+  useEffect(() => {
+    api.vmTemplates().then((r) => setVMTemplates(r.vm_templates)).catch(() => {})
+  }, [])
+  const vmTemplate = vmTemplates.find((t) => t.id === vmTemplateId)
+  const pickVMTemplate = (id: string) => {
+    setVMTemplateId(id)
+    const t = vmTemplates.find((x) => x.id === id)
+    if (t) {
+      setCpu(t.default_cpu_percent)
+      setRam(t.default_ram_mb)
+      setDisk(t.default_disk_mb)
+    }
+  }
 
   const act = async (fn: () => Promise<unknown>) => {
     setErr('')
@@ -340,6 +359,28 @@ export function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Wo
               </label>
             </>
           )}
+          {kind === 'vm' && (
+            <>
+              <label className="field">VM template
+                <select className="select" value={vmTemplateId} onChange={(e) => pickVMTemplate(e.target.value)} data-testid="vm-template-picker">
+                  <option value="">No template — direct create</option>
+                  {vmTemplates.map((t) => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">Engine
+                <select className="select" value={driver} onChange={(e) => setDriver(e.target.value)}>
+                  <option value="auto">Auto — Proxmox KVM when a node is online, otherwise Mock</option>
+                  <option value="mock">Mock driver (dev)</option>
+                  <option value="proxmox">Proxmox KVM (needs an online node)</option>
+                </select>
+              </label>
+              <label className="field">Cloud-init user<input className="input" value={ciUser} onChange={(e) => setCIUser(e.target.value)} placeholder="debian" /></label>
+              <label className="field">Cloud-init password<input className="input" type="password" value={ciPassword} onChange={(e) => setCIPassword(e.target.value)} placeholder="write-only, never stored" /></label>
+              <label className="field">SSH public keys<textarea className="input" value={sshKeys} onChange={(e) => setSSHKeys(e.target.value)} placeholder="ssh-ed25519 AAAA…" rows={2} /></label>
+            </>
+          )}
           <label className="field">CPU %<input className="input" type="number" value={cpu} onChange={(e) => setCpu(Number(e.target.value))} /></label>
           <label className="field">RAM MB<input className="input" type="number" value={ram} onChange={(e) => setRam(Number(e.target.value))} /></label>
           <label className="field">Disk MB<input className="input" type="number" value={disk} onChange={(e) => setDisk(Number(e.target.value))} /></label>
@@ -351,14 +392,25 @@ export function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Wo
             {template.min_disk_mb} MB disk. Sizes above were set to the template defaults.
           </p>
         )}
+        {kind === 'vm' && vmTemplate && (
+          <p className="sub" style={{ marginTop: 8 }}>
+            {vmTemplate.description} Cloned on the node from template VMID <b>{vmTemplate.template_vmid}</b> · template disk{' '}
+            {vmTemplate.disk_mb} MB (a clone can grow, not shrink) · minimum {vmTemplate.min_cpu_percent}% CPU ·{' '}
+            {vmTemplate.min_ram_mb} MB RAM · {vmTemplate.min_disk_mb} MB disk. Sizes above were set to the template
+            defaults; the pool reserves them at 2×, the VM itself gets exactly what you pick.
+          </p>
+        )}
         {err && <div className="error">{err}</div>}
         <button
           className="btn btn-primary"
           disabled={suspended}
           onClick={() => act(() => api.createWorkload({
             name, kind, cpu_percent: cpu, ram_mb: ram, disk_mb: disk,
-            driver: (kind === 'container' || kind === 'game') && driver !== 'auto' ? driver : undefined,
-            template_id: kind === 'game' && templateId ? templateId : undefined,
+            driver: driver !== 'auto' ? driver : undefined,
+            template_id: kind === 'game' && templateId ? templateId : kind === 'vm' && vmTemplateId ? vmTemplateId : undefined,
+            ci_user: kind === 'vm' && ciUser ? ciUser : undefined,
+            ci_password: kind === 'vm' && ciPassword ? ciPassword : undefined,
+            ssh_keys: kind === 'vm' && sshKeys ? sshKeys : undefined,
           }))}
         >
           Create
@@ -380,8 +432,10 @@ export function WorkloadsPage({ workloads, refresh, suspended }: { workloads: Wo
             </p>
             {w.template_id && (
               <p className="sub">
-                Template {w.template_id} · {w.image}
+                Template {w.template_id}
+                {w.image ? ` · ${w.image}` : ''}
                 {w.ports && w.ports.length > 0 ? ` · host port(s) ${w.ports.join(', ')}` : ''}
+                {w.ci_user ? ` · cloud-init user ${w.ci_user}` : ''}
               </p>
             )}
             <div className="row-actions">

@@ -43,12 +43,18 @@ export interface Workload {
   template_id?: string
   image?: string
   ports?: number[]
+  /** Phase 4: cloud-init identity for VMs (public material only —
+   * the password is write-only and never returned by the API). */
+  ci_user?: string
+  ssh_keys?: string
   created_at: string
 }
 
-/** Human label for the engine a workload runs on. */
+/** Human label for the engine a workload runs on. Honest by kind:
+ * a Proxmox VM is KVM, a Proxmox container is LXC, and anything on
+ * the mock driver says so. */
 export function engineLabel(w: Workload): string {
-  if (w.driver === 'proxmox') return 'Proxmox LXC'
+  if (w.driver === 'proxmox') return w.kind === 'vm' ? 'Proxmox KVM' : 'Proxmox LXC'
   if (w.driver === 'agent') return 'Docker agent'
   return 'Mock driver'
 }
@@ -61,6 +67,24 @@ export interface TemplateInfo {
   image: string
   container_ports: number[]
   env: Record<string, string>
+  min_cpu_percent: number
+  min_ram_mb: number
+  min_disk_mb: number
+  default_cpu_percent: number
+  default_ram_mb: number
+  default_disk_mb: number
+}
+
+/** A VM (KVM) template (Phase 4 catalogue, served by the API). The
+ * template VMID is the operator-prepared template on the Proxmox
+ * node; disk_mb is the template's own disk (clones cannot shrink). */
+export interface VMTemplateInfo {
+  id: string
+  name: string
+  description: string
+  os_type: string
+  template_vmid: number
+  disk_mb: number
   min_cpu_percent: number
   min_ram_mb: number
   min_disk_mb: number
@@ -141,7 +165,8 @@ export const api = {
   unlinkDiscord: () => req<Account>('POST', '/api/accounts/me/discord/unlink'),
   workloads: () => req<{ workloads: Workload[] }>('GET', '/api/workloads'),
   templates: () => req<{ templates: TemplateInfo[] }>('GET', '/api/templates'),
-  createWorkload: (b: { name: string; kind: string; cpu_percent: number; ram_mb: number; disk_mb: number; driver?: string; template_id?: string }) =>
+  vmTemplates: () => req<{ vm_templates: VMTemplateInfo[] }>('GET', '/api/vm-templates'),
+  createWorkload: (b: { name: string; kind: string; cpu_percent: number; ram_mb: number; disk_mb: number; driver?: string; template_id?: string; ci_user?: string; ci_password?: string; ssh_keys?: string }) =>
     req<Workload>('POST', '/api/workloads', b),
   nodes: () => req<{ nodes: NodeInfo[] }>('GET', '/api/admin/nodes'),
   startWorkload: (id: string) => req<Workload>('POST', `/api/workloads/${id}/start`),

@@ -147,7 +147,36 @@ func (s *Service) queuedWorkloads() ([]Workload, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return queueOrder(out, nil), nil
+	// Fairness is seeded with each account's HISTORICAL release
+	// count (from the audit log), so round-robin continues across
+	// worker passes: an account that already received the last
+	// releases waits until the others catch up.
+	served, err := s.releasedCounts()
+	if err != nil {
+		return nil, err
+	}
+	return queueOrder(out, served), nil
+}
+
+// releasedCounts counts, per account, how many workloads have ever
+// been released from the queue (audit action workload.queue_released).
+func (s *Service) releasedCounts() (map[string]int, error) {
+	rows, err := s.store.query(
+		`SELECT account_id, COUNT(*) FROM audit_log WHERE action='workload.queue_released' GROUP BY account_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
 }
 
 // queueOrder sorts queued workloads into release order. Priority
@@ -267,7 +296,12 @@ func (s *Service) ProcessQueue() (int, error) {
 	}
 	started := 0
 	attempted := map[string]bool{}
-	served := map[string]int{}
+	// Continue the historical round-robin (same seed queuedWorkloads
+	// uses), then keep counting this pass's releases on top.
+	served, err := s.releasedCounts()
+	if err != nil {
+		return 0, err
+	}
 	for {
 		// Recompute the order with the served counts so round-robin
 		// fairness spans the whole pass.
@@ -293,14 +327,19 @@ func (s *Service) ProcessQueue() (int, error) {
 				continue
 			}
 		}
+		s.startMu.Lock()
 		ok, err := s.capacityOK(&w)
 		if err != nil {
+			s.startMu.Unlock()
 			return started, err
 		}
 		if !ok {
+			s.startMu.Unlock()
 			continue
 		}
-		if err := s.startViaDriver(a, &w); err != nil {
+		err = s.startViaDriver(a, &w)
+		s.startMu.Unlock()
+		if err != nil {
 			s.audit(a.ID, "system", "workload.queue_start_failed", w.Kind+" "+w.Name+": "+err.Error())
 			continue
 		}

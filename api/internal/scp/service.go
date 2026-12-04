@@ -67,6 +67,10 @@ type Service struct {
 	// writeMu serialises pool + ledger mutations (the plan's per-account
 	// lock; a single platform-wide lock is the conservative Phase 1 form).
 	writeMu sync.Mutex
+	// startMu serialises the capacity check + driver start pair
+	// (Phase 5): without it, two concurrent starts could both pass
+	// the capacity check and overfill a node.
+	startMu sync.Mutex
 }
 
 func NewService(store *Store, prov Provisioner, clock Clock) *Service {
@@ -988,7 +992,11 @@ func (s *Service) StartWorkload(a *Account, id string) (*Workload, error) {
 		}
 	}
 	// Phase 5 queue: at capacity, a start request queues instead of
-	// failing. The queue worker releases it when capacity frees.
+	// failing. The queue worker releases it when capacity frees. The
+	// check + start pair holds startMu so concurrent starts cannot
+	// both squeeze into the last slot.
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
 	if ok, err := s.capacityOK(w); err != nil {
 		return nil, err
 	} else if !ok {

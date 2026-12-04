@@ -137,9 +137,18 @@ func TestDriverPreferenceMockAndExplicitProxmox(t *testing.T) {
 	if w2.Driver != "proxmox" {
 		t.Fatalf("explicit proxmox gave driver %q", w2.Driver)
 	}
-	// ...but proxmox for a VM is rejected in Phase 2 (LXC only).
-	if _, err := s.CreateWorkloadWithDriver(user, "vm-pve", "vm", 10, 128, 512, "proxmox"); err == nil {
-		t.Fatal("proxmox preference for a VM should be rejected in phase 2")
+	// Phase 2 rejected proxmox for VMs (LXC only); Phase 4 supersedes
+	// that: a VM with an explicit proxmox preference now routes to the
+	// online node as KVM. (Full Phase 4 coverage: phase4_test.go.)
+	vmw, err := s.CreateWorkloadWithDriver(user, "vm-pve", "vm", 10, 128, 512, "proxmox")
+	if err != nil {
+		t.Fatalf("proxmox VM create (phase 4): %v", err)
+	}
+	if vmw.Driver != "proxmox" || !strings.HasPrefix(vmw.ProviderID, "pveq:") {
+		t.Fatalf("VM = driver %q provider %q, want proxmox/pveq:", vmw.Driver, vmw.ProviderID)
+	}
+	if f.VMCount() != 1 {
+		t.Fatalf("fake node holds %d VMs, want 1", f.VMCount())
 	}
 }
 

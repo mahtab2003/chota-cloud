@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	"scp/api/internal/scp"
 )
@@ -21,13 +23,21 @@ func main() {
 	// Dev-only seeded admin. In production set SCP_ADMIN_PASSWORD and rotate.
 	adminPassword := env("SCP_ADMIN_PASSWORD", "admin-dev-password")
 
-	store, err := scp.NewStore(dbPath)
+	// SCP_DB_DRIVER: sqlite (default; SCP_DB is a file path) or postgres
+	// (SCP_DB is a lib/pq DSN). Phase 2 added the Postgres driver.
+	store, err := scp.NewStoreWithDriver(env("SCP_DB_DRIVER", "sqlite"), dbPath)
 	if err != nil {
 		log.Fatalf("store: %v", err)
 	}
 	defer store.Close()
 
 	svc := scp.NewService(store, scp.NewMockProvisioner(), scp.RealClock{})
+
+	// Phase 2: background suspension restorer — lifts expired 1-hour
+	// suspensions on time even if the user never returns (Phase 1 only
+	// restored lazily on the account's next authenticated request; that
+	// lazy path still exists as a backstop).
+	go scp.NewRestorer(svc, 30*time.Second).Run(context.Background())
 
 	// Seed admin if absent (documented in README; dev only).
 	if _, err := svc.CreateAccount("admin", adminPassword, "admin"); err != nil && err != scp.ErrDuplicateUsername {
@@ -46,6 +56,6 @@ func main() {
 		mux.Handle("/", srv)
 	}
 
-	log.Printf("single-cloud-platform api listening on %s (db=%s, provisioner=mock)", addr, dbPath)
+	log.Printf("single-cloud-platform api listening on %s (db driver=%s, default provisioner=mock, proxmox via node registry)", addr, store.Driver())
 	log.Fatal(http.ListenAndServe(addr, mux))
 }

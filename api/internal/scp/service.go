@@ -38,6 +38,11 @@ type Service struct {
 	store *Store
 	prov  Provisioner
 	clock Clock
+	// Phase 2: per-node Proxmox drivers, built lazily from the node
+	// registry and cached. provFactory is overridable in tests.
+	provFactory func(*Node) (Provisioner, error)
+	driversMu   sync.Mutex
+	drivers     map[string]Provisioner
 	// SuspensionDuration is DECIDED at exactly 1 hour in production;
 	// injectable so tests can use a fake clock instead of waiting.
 	SuspensionDuration time.Duration
@@ -47,7 +52,39 @@ type Service struct {
 }
 
 func NewService(store *Store, prov Provisioner, clock Clock) *Service {
-	return &Service{store: store, prov: prov, clock: clock, SuspensionDuration: time.Hour}
+	return &Service{
+		store: store, prov: prov, clock: clock, SuspensionDuration: time.Hour,
+		provFactory: func(n *Node) (Provisioner, error) { return NewProxmoxFromNode(n) },
+		drivers:     map[string]Provisioner{},
+	}
+}
+
+// driverForNode returns the (cached) Proxmox driver for a registry node.
+func (s *Service) driverForNode(n *Node) (Provisioner, error) {
+	s.driversMu.Lock()
+	defer s.driversMu.Unlock()
+	if d, ok := s.drivers[n.ID]; ok {
+		return d, nil
+	}
+	d, err := s.provFactory(n)
+	if err != nil {
+		return nil, err
+	}
+	s.drivers[n.ID] = d
+	return d, nil
+}
+
+// provFor returns the provisioner that owns a workload: its Proxmox
+// node's driver, or the default (mock) driver.
+func (s *Service) provFor(w *Workload) Provisioner {
+	if w.Driver == "proxmox" && w.NodeID != "" {
+		if n, err := s.nodeByID(w.NodeID); err == nil {
+			if d, err := s.driverForNode(n); err == nil {
+				return d
+			}
+		}
+	}
+	return s.prov
 }
 
 // ---------- password hashing (argon2id, Plan §6 RECOMMENDED) ----------
@@ -78,13 +115,13 @@ func checkPassword(pw, stored string) bool {
 // ---------- audit ----------
 
 func (s *Service) audit(accountID, actorID, action, detail string) {
-	_, _ = s.store.db.Exec(
+	_, _ = s.store.exec(
 		`INSERT INTO audit_log(account_id, actor_id, action, detail, created_at) VALUES(?,?,?,?,?)`,
 		accountID, actorID, action, detail, fmtT(s.clock.Now()))
 }
 
 func (s *Service) AuditFor(accountID string, limit int) ([]AuditEntry, error) {
-	rows, err := s.store.db.Query(
+	rows, err := s.store.query(
 		`SELECT id, account_id, actor_id, action, detail, created_at FROM audit_log WHERE account_id=? ORDER BY id DESC LIMIT ?`,
 		accountID, limit)
 	if err != nil {
@@ -133,11 +170,11 @@ func (s *Service) CreateAccount(username, password, role string) (*Account, erro
 		return nil, err
 	}
 	a := &Account{ID: newID(), Username: username, Role: role, CreatedAt: s.clock.Now(), passwordHash: hash}
-	_, err = s.store.db.Exec(
+	_, err = s.store.exec(
 		`INSERT INTO accounts(id, username, password_hash, role, discord_username, created_at) VALUES(?,?,?,?,?,?)`,
 		a.ID, a.Username, hash, a.Role, "", fmtT(a.CreatedAt))
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+		if isUniqueViolation(err) {
 			return nil, ErrDuplicateUsername
 		}
 		return nil, err
@@ -147,13 +184,13 @@ func (s *Service) CreateAccount(username, password, role string) (*Account, erro
 }
 
 func (s *Service) accountByUsername(username string) (*Account, error) {
-	row := s.store.db.QueryRow(
+	row := s.store.queryRow(
 		`SELECT id, username, password_hash, role, discord_username, created_at FROM accounts WHERE username=?`, username)
 	return scanAccount(row)
 }
 
 func (s *Service) AccountByID(id string) (*Account, error) {
-	row := s.store.db.QueryRow(
+	row := s.store.queryRow(
 		`SELECT id, username, password_hash, role, discord_username, created_at FROM accounts WHERE id=?`, id)
 	return scanAccount(row)
 }
@@ -189,7 +226,7 @@ func (s *Service) Login(username, password string) (string, *Account, error) {
 	raw := newID() + newID()
 	sum := sha256.Sum256([]byte(raw))
 	now := s.clock.Now()
-	_, err = s.store.db.Exec(
+	_, err = s.store.exec(
 		`INSERT INTO sessions(token_hash, account_id, created_at, expires_at) VALUES(?,?,?,?)`,
 		hex.EncodeToString(sum[:]), a.ID, fmtT(now), fmtT(now.Add(7*24*time.Hour)))
 	if err != nil {
@@ -205,7 +242,7 @@ func (s *Service) Authenticate(rawToken string) (*Account, error) {
 	}
 	sum := sha256.Sum256([]byte(rawToken))
 	var accountID, expires string
-	err := s.store.db.QueryRow(
+	err := s.store.queryRow(
 		`SELECT account_id, expires_at FROM sessions WHERE token_hash=?`,
 		hex.EncodeToString(sum[:])).Scan(&accountID, &expires)
 	if err != nil {
@@ -226,9 +263,9 @@ func (s *Service) Authenticate(rawToken string) (*Account, error) {
 func (s *Service) Logout(rawToken string) {
 	sum := sha256.Sum256([]byte(rawToken))
 	var accountID string
-	_ = s.store.db.QueryRow(`SELECT account_id FROM sessions WHERE token_hash=?`,
+	_ = s.store.queryRow(`SELECT account_id FROM sessions WHERE token_hash=?`,
 		hex.EncodeToString(sum[:])).Scan(&accountID)
-	_, _ = s.store.db.Exec(`DELETE FROM sessions WHERE token_hash=?`, hex.EncodeToString(sum[:]))
+	_, _ = s.store.exec(`DELETE FROM sessions WHERE token_hash=?`, hex.EncodeToString(sum[:]))
 	if accountID != "" {
 		s.audit(accountID, accountID, "auth.logout", "")
 	}
@@ -243,7 +280,7 @@ func (s *Service) LinkDiscord(accountID, discordUsername string) (*Account, erro
 	if strings.TrimSpace(discordUsername) == "" || len(discordUsername) > 64 {
 		return nil, fmt.Errorf("%w: discord username required (max 64)", ErrValidation)
 	}
-	if _, err := s.store.db.Exec(`UPDATE accounts SET discord_username=? WHERE id=?`, discordUsername, accountID); err != nil {
+	if _, err := s.store.exec(`UPDATE accounts SET discord_username=? WHERE id=?`, discordUsername, accountID); err != nil {
 		return nil, err
 	}
 	s.audit(accountID, accountID, "discord.link", "simulated OAuth link: "+discordUsername+"; +1024MB RAM")
@@ -251,7 +288,7 @@ func (s *Service) LinkDiscord(accountID, discordUsername string) (*Account, erro
 }
 
 func (s *Service) UnlinkDiscord(accountID string) (*Account, error) {
-	if _, err := s.store.db.Exec(`UPDATE accounts SET discord_username='' WHERE id=?`, accountID); err != nil {
+	if _, err := s.store.exec(`UPDATE accounts SET discord_username='' WHERE id=?`, accountID); err != nil {
 		return nil, err
 	}
 	s.audit(accountID, accountID, "discord.unlink", "-1024MB RAM bonus removed")
@@ -279,7 +316,7 @@ func (s *Service) PoolFor(a *Account) (*Pool, error) {
 		p.DiscordRAM = DiscordBonusRAMMB
 		p.TotalRAMMB += DiscordBonusRAMMB
 	}
-	rows, err := s.store.db.Query(
+	rows, err := s.store.query(
 		`SELECT kind, cpu_percent, ram_mb, disk_mb FROM workloads WHERE account_id=? AND state != 'deleted'`, a.ID)
 	if err != nil {
 		return nil, err
@@ -307,7 +344,7 @@ func (s *Service) PoolFor(a *Account) (*Pool, error) {
 // ---------- suspensions / enforcement ----------
 
 func (s *Service) ActiveSuspension(accountID string) (*Suspension, error) {
-	row := s.store.db.QueryRow(
+	row := s.store.queryRow(
 		`SELECT id, account_id, reason, started_at, ends_at, lifted_at FROM suspensions
 		 WHERE account_id=? AND lifted_at IS NULL ORDER BY started_at DESC LIMIT 1`, accountID)
 	var sus Suspension
@@ -343,17 +380,17 @@ func (s *Service) FlagSuspicious(actorID, accountID, reason string) (*Suspension
 	}
 	now := s.clock.Now()
 	sus := &Suspension{ID: newID(), AccountID: accountID, Reason: reason, StartedAt: now, EndsAt: now.Add(s.SuspensionDuration)}
-	if _, err := s.store.db.Exec(
+	if _, err := s.store.exec(
 		`INSERT INTO suspensions(id, account_id, reason, started_at, ends_at) VALUES(?,?,?,?,?)`,
 		sus.ID, accountID, reason, fmtT(sus.StartedAt), fmtT(sus.EndsAt)); err != nil {
 		return nil, err
 	}
-	if _, err := s.store.db.Exec(
+	if _, err := s.store.exec(
 		`UPDATE workloads SET state='suspended', suspended_by=?, updated_at=? WHERE account_id=? AND state IN ('creating','running','stopped')`,
 		sus.ID, fmtT(now), accountID); err != nil {
 		return nil, err
 	}
-	_, _ = s.store.db.Exec(
+	_, _ = s.store.exec(
 		`INSERT INTO standing_entries(account_id, kind, reason, created_at) VALUES(?,?,?,?)`,
 		accountID, "suspension", reason, fmtT(now))
 	s.audit(accountID, actorID, "enforcement.suspension_started", reason)
@@ -363,7 +400,7 @@ func (s *Service) FlagSuspicious(actorID, accountID, reason string) (*Suspension
 // CheckSuspension lifts an expired suspension and restores its workloads
 // to 'stopped'. Returns true if a suspension was lifted.
 func (s *Service) CheckSuspension(accountID string) (bool, error) {
-	row := s.store.db.QueryRow(
+	row := s.store.queryRow(
 		`SELECT id, ends_at FROM suspensions WHERE account_id=? AND lifted_at IS NULL ORDER BY started_at DESC LIMIT 1`, accountID)
 	var id, ends string
 	if err := row.Scan(&id, &ends); err != nil {
@@ -375,15 +412,15 @@ func (s *Service) CheckSuspension(accountID string) (bool, error) {
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	if _, err := s.store.db.Exec(`UPDATE suspensions SET lifted_at=? WHERE id=?`, fmtT(now), id); err != nil {
+	if _, err := s.store.exec(`UPDATE suspensions SET lifted_at=? WHERE id=?`, fmtT(now), id); err != nil {
 		return false, err
 	}
-	if _, err := s.store.db.Exec(
+	if _, err := s.store.exec(
 		`UPDATE workloads SET state='stopped', suspended_by='', updated_at=? WHERE suspended_by=?`,
 		fmtT(now), id); err != nil {
 		return false, err
 	}
-	_, _ = s.store.db.Exec(
+	_, _ = s.store.exec(
 		`INSERT INTO standing_entries(account_id, kind, reason, created_at) VALUES(?,?,?,?)`,
 		accountID, "suspension_lifted", "automatic restore after suspension expiry", fmtT(now))
 	s.audit(accountID, "system", "enforcement.suspension_lifted", id)
@@ -403,7 +440,7 @@ func (s *Service) requireNotSuspended(accountID string) error {
 }
 
 func (s *Service) StandingFor(accountID string, limit int) ([]StandingEntry, error) {
-	rows, err := s.store.db.Query(
+	rows, err := s.store.query(
 		`SELECT id, account_id, kind, reason, created_at FROM standing_entries WHERE account_id=? ORDER BY id DESC LIMIT ?`,
 		accountID, limit)
 	if err != nil {
@@ -428,6 +465,15 @@ func (s *Service) StandingFor(accountID string, limit int) ([]StandingEntry, err
 var validKinds = map[string]bool{"game": true, "container": true, "vm": true}
 
 func (s *Service) CreateWorkload(a *Account, name, kind string, cpu, ram, disk int) (*Workload, error) {
+	return s.CreateWorkloadWithDriver(a, name, kind, cpu, ram, disk, "")
+}
+
+// CreateWorkloadWithDriver adds a driver preference (Phase 2):
+// "" = auto (Proxmox when an online Proxmox node exists, else mock),
+// "mock" = always the mock driver, "proxmox" = a Proxmox node or an
+// error. Only containers can land on Proxmox in Phase 2 (LXC); VMs stay
+// on the mock driver until the KVM work lands.
+func (s *Service) CreateWorkloadWithDriver(a *Account, name, kind string, cpu, ram, disk int, driverPref string) (*Workload, error) {
 	if err := s.requireNotSuspended(a.ID); err != nil {
 		return nil, err
 	}
@@ -461,21 +507,50 @@ func (s *Service) CreateWorkload(a *Account, name, kind string, cpu, ram, disk i
 		s.onOverAlloc(a, "disk")
 		return nil, &OverAllocError{Dimension: "disk"}
 	}
+	// Driver selection (Phase 2). Only containers can use Proxmox (LXC).
+	prov := s.prov
+	driverName := "mock"
+	var wNodeID string
+	switch driverPref {
+	case "", "mock", "proxmox":
+	default:
+		return nil, fmt.Errorf("%w: driver must be mock|proxmox", ErrValidation)
+	}
+	if driverPref == "proxmox" && kind != "container" {
+		return nil, fmt.Errorf("%w: proxmox driver supports containers (LXC) only in phase 2", ErrValidation)
+	}
+	if kind == "container" && driverPref != "mock" {
+		if node := s.pickProxmoxNode(); node != nil {
+			d, err := s.driverForNode(node)
+			if err != nil {
+				return nil, err
+			}
+			prov, driverName = d, "proxmox"
+			wNodeID = node.ID
+		} else if driverPref == "proxmox" {
+			return nil, fmt.Errorf("%w: no proxmox node is online", ErrValidation)
+		}
+	}
+
 	w := &Workload{ID: newID(), AccountID: a.ID, Name: name, Kind: kind, CPUPercent: cpu, RAMMB: ram, DiskMB: disk,
-		State: "creating", CreatedAt: s.clock.Now(), UpdatedAt: s.clock.Now()}
-	pid, err := s.prov.Create(w)
+		State: "creating", Driver: driverName, NodeID: wNodeID, CreatedAt: s.clock.Now(), UpdatedAt: s.clock.Now()}
+	pid, err := prov.Create(w)
 	if err != nil {
+		// Partial-failure rollback: nothing is persisted, so the pool
+		// reservation (which is computed from persisted rows) is never
+		// taken. The Proxmox driver additionally deletes any
+		// half-created container on its side.
 		s.audit(a.ID, a.ID, "workload.create_failed", name+": "+err.Error())
 		return nil, err
 	}
 	w.ProviderID = pid
 	w.State = "stopped"
-	_, err = s.store.db.Exec(
-		`INSERT INTO workloads(id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, created_at, updated_at)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		w.ID, w.AccountID, w.Name, w.Kind, w.CPUPercent, w.RAMMB, w.DiskMB, w.State, w.ProviderID, fmtT(w.CreatedAt), fmtT(w.UpdatedAt))
+	_, err = s.store.exec(
+		`INSERT INTO workloads(id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, created_at, updated_at)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		w.ID, w.AccountID, w.Name, w.Kind, w.CPUPercent, w.RAMMB, w.DiskMB, w.State, w.ProviderID, w.Driver, w.NodeID, fmtT(w.CreatedAt), fmtT(w.UpdatedAt))
 	if err != nil {
-		_ = s.prov.Delete(pid)
+		_ = prov.Delete(pid)
 		return nil, err
 	}
 	s.audit(a.ID, a.ID, "workload.create", fmt.Sprintf("%s %s cpu=%d ram=%d disk=%d", kind, name, c, r, d))
@@ -489,7 +564,7 @@ func (s *Service) onOverAlloc(a *Account, dimension string) {
 	s.audit(a.ID, a.ID, "workload.create_rejected_overalloc", dimension)
 	var n int
 	cutoff := fmtT(s.clock.Now().Add(-10 * time.Minute))
-	_ = s.store.db.QueryRow(
+	_ = s.store.queryRow(
 		`SELECT COUNT(*) FROM audit_log WHERE account_id=? AND action='workload.create_rejected_overalloc' AND created_at>=?`,
 		a.ID, cutoff).Scan(&n)
 	if n >= 5 {
@@ -497,11 +572,11 @@ func (s *Service) onOverAlloc(a *Account, dimension string) {
 		if existing, _ := s.ActiveSuspension(a.ID); existing == nil {
 			now := s.clock.Now()
 			susID := newID()
-			_, _ = s.store.db.Exec(`INSERT INTO suspensions(id, account_id, reason, started_at, ends_at) VALUES(?,?,?,?,?)`,
+			_, _ = s.store.exec(`INSERT INTO suspensions(id, account_id, reason, started_at, ends_at) VALUES(?,?,?,?,?)`,
 				susID, a.ID, "repeated limit-crossing attempts (over-allocation probing)", fmtT(now), fmtT(now.Add(s.SuspensionDuration)))
-			_, _ = s.store.db.Exec(`UPDATE workloads SET state='suspended', suspended_by=?, updated_at=? WHERE account_id=? AND state IN ('creating','running','stopped')`,
+			_, _ = s.store.exec(`UPDATE workloads SET state='suspended', suspended_by=?, updated_at=? WHERE account_id=? AND state IN ('creating','running','stopped')`,
 				susID, fmtT(now), a.ID)
-			_, _ = s.store.db.Exec(`INSERT INTO standing_entries(account_id, kind, reason, created_at) VALUES(?,?,?,?)`,
+			_, _ = s.store.exec(`INSERT INTO standing_entries(account_id, kind, reason, created_at) VALUES(?,?,?,?)`,
 				a.ID, "suspension", "repeated limit-crossing attempts", fmtT(now))
 			s.audit(a.ID, "system", "enforcement.suspension_started", "repeated limit-crossing attempts")
 		}
@@ -509,8 +584,8 @@ func (s *Service) onOverAlloc(a *Account, dimension string) {
 }
 
 func (s *Service) ListWorkloads(accountID string) ([]Workload, error) {
-	rows, err := s.store.db.Query(
-		`SELECT id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, created_at, updated_at
+	rows, err := s.store.query(
+		`SELECT id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, created_at, updated_at
 		 FROM workloads WHERE account_id=? AND state!='deleted' ORDER BY created_at`, accountID)
 	if err != nil {
 		return nil, err
@@ -528,8 +603,8 @@ func (s *Service) ListWorkloads(accountID string) ([]Workload, error) {
 }
 
 func (s *Service) GetWorkload(accountID, id string) (*Workload, error) {
-	row := s.store.db.QueryRow(
-		`SELECT id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, created_at, updated_at
+	row := s.store.queryRow(
+		`SELECT id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, created_at, updated_at
 		 FROM workloads WHERE id=? AND account_id=? AND state!='deleted'`, id, accountID)
 	w, err := scanWorkload(row)
 	if err != nil {
@@ -544,7 +619,7 @@ func (s *Service) GetWorkload(accountID, id string) (*Workload, error) {
 func scanWorkload(r scanner) (*Workload, error) {
 	var w Workload
 	var ca, ua string
-	if err := r.Scan(&w.ID, &w.AccountID, &w.Name, &w.Kind, &w.CPUPercent, &w.RAMMB, &w.DiskMB, &w.State, &w.ProviderID, &ca, &ua); err != nil {
+	if err := r.Scan(&w.ID, &w.AccountID, &w.Name, &w.Kind, &w.CPUPercent, &w.RAMMB, &w.DiskMB, &w.State, &w.ProviderID, &w.Driver, &w.NodeID, &ca, &ua); err != nil {
 		return nil, err
 	}
 	w.CreatedAt, w.UpdatedAt = parseT(ca), parseT(ua)
@@ -565,7 +640,7 @@ func (s *Service) StartWorkload(a *Account, id string) (*Workload, error) {
 	if w.State != "stopped" {
 		return nil, fmt.Errorf("%w: cannot start from state %s", ErrValidation, w.State)
 	}
-	if err := s.prov.Start(w.ProviderID); err != nil {
+	if err := s.provFor(w).Start(w.ProviderID); err != nil {
 		return nil, err
 	}
 	return s.setWorkloadState(a, w, "running", "workload.start")
@@ -582,7 +657,7 @@ func (s *Service) StopWorkload(a *Account, id string) (*Workload, error) {
 	if w.State != "running" {
 		return nil, fmt.Errorf("%w: cannot stop from state %s", ErrValidation, w.State)
 	}
-	if err := s.prov.Stop(w.ProviderID); err != nil {
+	if err := s.provFor(w).Stop(w.ProviderID); err != nil {
 		return nil, err
 	}
 	return s.setWorkloadState(a, w, "stopped", "workload.stop")
@@ -596,10 +671,10 @@ func (s *Service) DeleteWorkload(a *Account, id string) error {
 	if w.State == "suspended" {
 		return ErrSuspended
 	}
-	if err := s.prov.Delete(w.ProviderID); err != nil {
+	if err := s.provFor(w).Delete(w.ProviderID); err != nil {
 		return err
 	}
-	_, err = s.store.db.Exec(`DELETE FROM workloads WHERE id=?`, w.ID)
+	_, err = s.store.exec(`DELETE FROM workloads WHERE id=?`, w.ID)
 	if err != nil {
 		return err
 	}
@@ -609,7 +684,7 @@ func (s *Service) DeleteWorkload(a *Account, id string) error {
 
 func (s *Service) setWorkloadState(a *Account, w *Workload, state, action string) (*Workload, error) {
 	now := s.clock.Now()
-	if _, err := s.store.db.Exec(`UPDATE workloads SET state=?, updated_at=? WHERE id=?`, state, fmtT(now), w.ID); err != nil {
+	if _, err := s.store.exec(`UPDATE workloads SET state=?, updated_at=? WHERE id=?`, state, fmtT(now), w.ID); err != nil {
 		return nil, err
 	}
 	w.State, w.UpdatedAt = state, now
@@ -623,7 +698,7 @@ var validCurrencies = map[string]bool{"credits": true, "tokens": true, "funds": 
 
 func (s *Service) Balance(accountID, currency string) (int64, error) {
 	var bal sql.NullInt64
-	err := s.store.db.QueryRow(
+	err := s.store.queryRow(
 		`SELECT SUM(amount) FROM ledger_entries WHERE account_id=? AND currency=?`, accountID, currency).Scan(&bal)
 	if err != nil {
 		return 0, err
@@ -647,7 +722,7 @@ func (s *Service) Balances(accountID string) (map[string]int64, error) {
 }
 
 func (s *Service) LedgerEntries(accountID string, limit int) ([]LedgerEntry, error) {
-	rows, err := s.store.db.Query(
+	rows, err := s.store.query(
 		`SELECT id, account_id, currency, amount, reason, idempotency_key, created_at FROM ledger_entries
 		 WHERE account_id=? ORDER BY id DESC LIMIT ?`, accountID, limit)
 	if err != nil {
@@ -689,7 +764,7 @@ func (s *Service) LedgerPost(accountID, actorID, currency string, amount int64, 
 	// Idempotent replay?
 	var existing LedgerEntry
 	var ca string
-	err := s.store.db.QueryRow(
+	err := s.store.queryRow(
 		`SELECT id, account_id, currency, amount, reason, idempotency_key, created_at FROM ledger_entries
 		 WHERE account_id=? AND currency=? AND idempotency_key=?`, accountID, currency, idemKey).
 		Scan(&existing.ID, &existing.AccountID, &existing.Currency, &existing.Amount, &existing.Reason, &existing.IdempotencyKey, &ca)
@@ -708,13 +783,12 @@ func (s *Service) LedgerPost(accountID, actorID, currency string, amount int64, 
 		}
 	}
 	now := s.clock.Now()
-	res, err := s.store.db.Exec(
+	id, err := s.store.insertID(
 		`INSERT INTO ledger_entries(account_id, currency, amount, reason, idempotency_key, created_at) VALUES(?,?,?,?,?,?)`,
 		accountID, currency, amount, reason, idemKey, fmtT(now))
 	if err != nil {
 		return nil, false, err
 	}
-	id, _ := res.LastInsertId()
 	action := "ledger.credit"
 	if amount < 0 {
 		action = "ledger.debit"

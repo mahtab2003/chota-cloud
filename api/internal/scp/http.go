@@ -43,6 +43,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/audit", s.auth(s.handleAudit))
 	s.mux.HandleFunc("POST /api/admin/ledger/grant", s.admin(s.handleAdminGrant))
 	s.mux.HandleFunc("POST /api/admin/accounts/{id}/flag", s.admin(s.handleAdminFlag))
+	// Phase 2: node registry & telemetry.
+	s.mux.HandleFunc("POST /api/admin/nodes", s.admin(s.handleAdminRegisterNode))
+	s.mux.HandleFunc("GET /api/admin/nodes", s.admin(s.handleAdminListNodes))
+	s.mux.HandleFunc("POST /api/nodes/{id}/heartbeat", s.handleNodeHeartbeat)
 }
 
 type handlerFunc func(w http.ResponseWriter, r *http.Request, a *Account)
@@ -187,6 +191,9 @@ type workloadBody struct {
 	CPUPercent int    `json:"cpu_percent"`
 	RAMMB      int    `json:"ram_mb"`
 	DiskMB     int    `json:"disk_mb"`
+	// Driver is optional (Phase 2): "" = auto, "mock", or "proxmox"
+	// (containers only; requires an online Proxmox node).
+	Driver string `json:"driver,omitempty"`
 }
 
 func (s *Server) handleWorkloadCreate(w http.ResponseWriter, r *http.Request, a *Account) {
@@ -194,7 +201,7 @@ func (s *Server) handleWorkloadCreate(w http.ResponseWriter, r *http.Request, a 
 	if !decode(w, r, &b) {
 		return
 	}
-	wl, err := s.svc.CreateWorkload(a, b.Name, b.Kind, b.CPUPercent, b.RAMMB, b.DiskMB)
+	wl, err := s.svc.CreateWorkloadWithDriver(a, b.Name, b.Kind, b.CPUPercent, b.RAMMB, b.DiskMB, b.Driver)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -339,6 +346,62 @@ func (s *Server) handleAdminGrant(w http.ResponseWriter, r *http.Request, a *Acc
 		return
 	}
 	writeJSON(w, 200, map[string]any{"entry": e, "idempotent_replay": replay})
+}
+
+func (s *Server) handleAdminRegisterNode(w http.ResponseWriter, r *http.Request, a *Account) {
+	var b struct {
+		Name         string `json:"name"`
+		Driver       string `json:"driver"`
+		Endpoint     string `json:"endpoint"`
+		PVENode      string `json:"pve_node"`
+		APIToken     string `json:"api_token"`
+		CapacityCPU  int    `json:"capacity_cpu_percent"`
+		CapacityRAM  int    `json:"capacity_ram_mb"`
+		CapacityDisk int    `json:"capacity_disk_mb"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	n, secret, err := s.svc.RegisterNode(a.ID, b.Name, b.Driver, b.Endpoint, b.PVENode, b.APIToken, b.CapacityCPU, b.CapacityRAM, b.CapacityDisk)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	// The heartbeat secret is returned exactly once, here.
+	writeJSON(w, 201, map[string]any{"node": n, "heartbeat_secret": secret})
+}
+
+func (s *Server) handleAdminListNodes(w http.ResponseWriter, r *http.Request, a *Account) {
+	nodes, err := s.svc.ListNodes()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if nodes == nil {
+		nodes = []Node{}
+	}
+	writeJSON(w, 200, map[string]any{"nodes": nodes})
+}
+
+// handleNodeHeartbeat is authenticated by the per-node heartbeat secret
+// (X-Node-Secret header), not by a user session: node agents have no
+// user account.
+func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		UsedCPU     int `json:"used_cpu_percent"`
+		UsedRAMMB   int `json:"used_ram_mb"`
+		UsedDiskMB  int `json:"used_disk_mb"`
+		RunningWork int `json:"running_count"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	n, err := s.svc.NodeHeartbeat(r.PathValue("id"), r.Header.Get("X-Node-Secret"), b.UsedCPU, b.UsedRAMMB, b.UsedDiskMB, b.RunningWork)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, n)
 }
 
 func (s *Server) handleAdminFlag(w http.ResponseWriter, r *http.Request, a *Account) {

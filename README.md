@@ -38,6 +38,7 @@ Prereqs: Go 1.24+, Node 24+.
 cd api
 go run ./cmd/server            # listens on :8080, creates ./scp.db
 # env: SCP_ADDR, SCP_DB, SCP_ADMIN_PASSWORD, SCP_WEB_DIR (serve web/dist)
+# SCP_DB_DRIVER=postgres makes SCP_DB a lib/pq DSN instead of a file path
 
 # Web (terminal 2)
 cd web
@@ -59,9 +60,36 @@ revoked on logout.
 
 Workloads go through the `Provisioner` driver interface
 (`api/internal/scp/provisioner.go`). Phase 1 ships a working in-memory
-**mock driver** (real call recording, used by the tests). Real drivers —
-Proxmox VE (LXC/KVM) and a Docker node agent (game/app) — are Phase 2+ and
-implement the same interface. VMs reserve **2×** from the pool.
+**mock driver** (real call recording, used by the tests). VMs reserve
+**2×** from the pool.
+
+**Phase 2** adds a real **Proxmox VE driver for LXC containers**
+(`proxmox.go`): token or ticket auth, create/start/stop/delete with task
+waiting, config read-back, and cleanup of half-created containers when a
+node task fails. It is tested end-to-end against an in-repo **fake**
+Proxmox API server — it has **not** run against a real Proxmox node yet
+(owner-side gate). Containers route to Proxmox automatically when a
+registered Proxmox node is online (see Nodes); the create form's Engine
+selector can force Mock or Proxmox. KVM and the Docker node agent remain
+later phases.
+
+## Nodes (Phase 2)
+
+Admins register fleet nodes (`POST /api/admin/nodes` — driver `mock` or
+`proxmox`, endpoint + Proxmox node name + API token, capacity). The
+response returns a per-node **heartbeat secret exactly once**; node
+agents report usage with it (`POST /api/nodes/{id}/heartbeat`, header
+`X-Node-Secret`). Status (online/offline) is derived from heartbeat age
+(90 s window) and shown in the panel's admin **Nodes** page. Proxmox API
+tokens are stored in the nodes table — a secrets vault is future work.
+
+## Database
+
+The `Store` layer runs on **SQLite** (dev default) or **PostgreSQL**
+(`SCP_DB_DRIVER=postgres`, lib/pq DSN) with dialect handling (placeholder
+rebinding, `RETURNING id`, per-dialect DDL) inside the store, so service
+code is dialect-free. A background **restorer** lifts expired 1-hour
+suspensions on a 30 s tick (the Phase 1 lazy restore remains as backstop).
 
 ## Tests
 

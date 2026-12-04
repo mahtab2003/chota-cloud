@@ -4,10 +4,16 @@ One brand, one account, one panel, one shared resource pool, one wallet —
 game/app servers, LXC containers and KVM VMs in a single panel, modelled on
 the Zaleris / plugged.host / switched.cloud study (Plan v2).
 
-**Status: Phase 6 built and tested** (Phases 0–5: foundation, Proxmox LXC,
+**Status: Phase 7 built and tested** (Phases 0–6: foundation, Proxmox LXC,
 Postgres, node registry, Docker node agent, Proxmox KVM, capacity &
-lifecycle automation). See
-[`docs/PHASE6-REPORT.md`](docs/PHASE6-REPORT.md)
+lifecycle automation, economy). Phase 7 added the money flows behind a
+FAKE payment provider: Funds top-ups (EUR 1/5/10 packs, signed
+exactly-once webhooks, blocked-when-spent refunds), paid dedicated
+workloads billed monthly in Funds (EUR 1/thread + EUR 1/GB, EUR 2 floor,
+100 GB storage included; no pool/Runtime/queue/limbo/cuts; past-due →
+3-day grace → delete), and paid VPS snapshots (EUR 0.50/month
+RECOMMENDED, Proxmox driver layer + fake API). See
+[`docs/PHASE7-REPORT.md`](docs/PHASE7-REPORT.md)
 (and the earlier phase reports) for exact test evidence, what is real vs
 simulated, and honest limits.
 

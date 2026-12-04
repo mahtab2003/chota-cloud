@@ -32,6 +32,14 @@ func main() {
 	defer store.Close()
 
 	svc := scp.NewService(store, scp.NewMockProvisioner(), scp.RealClock{})
+	// Phase 6: HMAC key for claim-link tokens and provider payloads
+	// (Discord boost bot, fake payment provider). Dev default exists
+	// so the panel runs locally; production MUST set a real secret —
+	// claims verified under the dev key are test claims.
+	if secret := os.Getenv("SCP_CLAIM_SECRET"); secret != "" {
+		svc.ClaimSecret = secret
+		svc.Payments = scp.FakePaymentProvider{Secret: secret}
+	}
 
 	// Background lifecycle worker: the Phase 2 suspension restorer is
 	// one pass of it; Phase 5 adds Runtime settlement/grace, limbo

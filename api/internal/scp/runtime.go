@@ -338,16 +338,23 @@ func (s *Service) RuntimeTick() (int, error) {
 	return deleted, nil
 }
 
-// SetAccountTier sets an account's membership tier (admin action;
-// the purchase ladder itself is the economy phase). Wired effects in
-// Phase 5: queue priority and the Runtime token rate.
+// SetAccountTier sets an account's membership tier (admin action).
+// Phase 6: an admin grant is recorded as membership source "admin"
+// with no expiry; lowering a tier runs the allowance-cut settler
+// because the tier pool bonus shrinks with it.
 func (s *Service) SetAccountTier(actorID, accountID, tier string) (*Account, error) {
 	if tier != "free" && tier != "plus" && tier != "premium" {
 		return nil, fmt.Errorf("%w: tier must be free|plus|premium", ErrValidation)
 	}
-	if _, err := s.store.exec(`UPDATE accounts SET tier=? WHERE id=?`, tier, accountID); err != nil {
+	s.writeMu.Lock()
+	if _, err := s.store.exec(
+		`UPDATE accounts SET tier=?, membership_source='admin', membership_starts_at=?, membership_ends_at='', membership_auto_renew=0 WHERE id=?`,
+		tier, fmtT(s.clock.Now()), accountID); err != nil {
+		s.writeMu.Unlock()
 		return nil, err
 	}
-	s.audit(accountID, actorID, "account.tier", "tier set to "+tier)
+	s.audit(accountID, actorID, "account.tier", "tier set to "+tier+" (admin grant)")
+	s.writeMu.Unlock()
+	_ = s.SettlePool(accountID)
 	return s.AccountByID(accountID)
 }

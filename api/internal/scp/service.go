@@ -64,6 +64,21 @@ type Service struct {
 	MockCapacityCPU    int
 	MockCapacityRAMMB  int
 	MockCapacityDiskMB int
+	// Phase 6 economy + enforcement configuration (Plan v2 §7/§8/§10/
+	// §11; see economy.go / claims.go / enforcement.go). Plain values
+	// so tests can shrink windows instead of waiting, and so an admin
+	// console can tune them later without a code change.
+	ClaimSecret          string        // HMAC key for claim-link tokens + provider payloads (dev default; SCP_CLAIM_SECRET in prod)
+	LinkDailyCap         int           // rewarded sponsored-link completions per account per day
+	LinkMinTrip          time.Duration // minimum issue->completion time for a link claim
+	LinkTokenTTL         time.Duration // claim-link token lifetime
+	FraudSignalThreshold int           // claim-fraud signals inside the window that become an offence
+	FraudSignalWindow    time.Duration
+	OffenceWindow        time.Duration // ladder counting window (Plan v2: 30 days)
+	Level2Duration       time.Duration // ladder level 2 (Plan v2: 24 hours)
+	InviteRetention      time.Duration // invite retention hold before Credits pay out
+	Payments             PaymentProvider
+	Banners              []BannerSlot
 	// writeMu serialises pool + ledger mutations (the plan's per-account
 	// lock; a single platform-wide lock is the conservative Phase 1 form).
 	writeMu sync.Mutex
@@ -85,6 +100,18 @@ func NewService(store *Store, prov Provisioner, clock Clock) *Service {
 		LimboDeleteAfter:    DefaultLimboDeleteAfter,
 		BackupSlots:         DefaultBackupSlots,
 		RuntimeGrace:        DefaultRuntimeGrace,
+		// Phase 6 defaults from Plan v2 (see economy.go).
+		ClaimSecret:          DefaultClaimSecret,
+		LinkDailyCap:         DefaultLinkDailyCap,
+		LinkMinTrip:          DefaultLinkMinTrip,
+		LinkTokenTTL:         DefaultLinkTokenTTL,
+		FraudSignalThreshold: DefaultFraudSignalThreshold,
+		FraudSignalWindow:    DefaultFraudSignalWindow,
+		OffenceWindow:        DefaultOffenceWindow,
+		Level2Duration:       DefaultLevel2Duration,
+		InviteRetention:      DefaultInviteRetention,
+		Payments:             FakePaymentProvider{},
+		Banners:              DefaultBannerSlots(),
 	}
 }
 
@@ -223,7 +250,7 @@ func (s *Service) CreateAccount(username, password, role string) (*Account, erro
 	return a, nil
 }
 
-const accountCols = `id, username, password_hash, role, discord_username, tier, runtime_seconds, runtime_updated_at, runtime_lapsed_at, created_at`
+const accountCols = `id, username, password_hash, role, discord_username, tier, runtime_seconds, runtime_updated_at, runtime_lapsed_at, membership_source, membership_starts_at, membership_ends_at, membership_auto_renew, review_state, alt_signal, created_at`
 
 func (s *Service) accountByUsername(username string) (*Account, error) {
 	row := s.store.queryRow(
@@ -242,7 +269,9 @@ type scanner interface{ Scan(dest ...any) error }
 func scanAccount(r scanner) (*Account, error) {
 	var a Account
 	var du, ca, rUpd, rLap string
-	if err := r.Scan(&a.ID, &a.Username, &a.passwordHash, &a.Role, &du, &a.Tier, &a.runtimeSeconds, &rUpd, &rLap, &ca); err != nil {
+	var mSrc, mStart, mEnd, review, alt string
+	var mAuto int
+	if err := r.Scan(&a.ID, &a.Username, &a.passwordHash, &a.Role, &du, &a.Tier, &a.runtimeSeconds, &rUpd, &rLap, &mSrc, &mStart, &mEnd, &mAuto, &review, &alt, &ca); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, ErrNotFound
 		}
@@ -250,6 +279,18 @@ func scanAccount(r scanner) (*Account, error) {
 	}
 	a.DiscordUsername = du
 	a.DiscordLinked = du != ""
+	a.MembershipSource = mSrc
+	if mStart != "" {
+		t := parseT(mStart)
+		a.MembershipStartsAt = &t
+	}
+	if mEnd != "" {
+		t := parseT(mEnd)
+		a.MembershipEndsAt = &t
+	}
+	a.MembershipAutoRenew = mAuto != 0
+	a.ReviewState = review
+	a.AltSignal = alt
 	a.CreatedAt = parseT(ca)
 	if rUpd != "" {
 		a.runtimeUpdated = parseT(rUpd)
@@ -268,6 +309,9 @@ func scanAccount(r scanner) (*Account, error) {
 // Transport choice (documented in README): Authorization: Bearer <token>.
 func (s *Service) Login(username, password string) (string, *Account, error) {
 	a, err := s.accountByUsername(username)
+	if err == nil && a.ReviewState == "terminated" {
+		return "", nil, fmt.Errorf("%w: account terminated", ErrForbidden)
+	}
 	if err != nil || !checkPassword(password, a.passwordHash) {
 		if a != nil {
 			s.audit(a.ID, a.ID, "auth.login_failed", "")
@@ -306,8 +350,19 @@ func (s *Service) Authenticate(rawToken string) (*Account, error) {
 	if err != nil {
 		return nil, ErrUnauthorized
 	}
+	// Phase 6: a terminated account (ladder level 4) cannot use the
+	// platform at all — its sessions stop working here.
+	if a.ReviewState == "terminated" {
+		return nil, ErrUnauthorized
+	}
 	// Auto-restore expired suspensions on any authenticated touch.
 	_, _ = s.CheckSuspension(a.ID)
+	// Phase 6: settle membership lazily on the same touch (expiry,
+	// auto-renew, downgrade + allowance-cut settle).
+	_ = s.SettleMembership(a.ID)
+	if fresh, err := s.AccountByID(a.ID); err == nil {
+		a = fresh
+	}
 	return a, nil
 }
 
@@ -343,6 +398,10 @@ func (s *Service) UnlinkDiscord(accountID string) (*Account, error) {
 		return nil, err
 	}
 	s.audit(accountID, accountID, "discord.unlink", "-1024MB RAM bonus removed")
+	// Plan v2 §3: the bonus is removed THROUGH the allowance-cut
+	// settler — workloads over the shrunken pool are shrunk evenly
+	// to the floors, logged per workload, never silently broken.
+	_ = s.SettlePool(accountID)
 	return s.AccountByID(accountID)
 }
 
@@ -359,6 +418,15 @@ type Pool struct {
 	FreeRAMMB   int `json:"free_ram_mb"`
 	FreeDiskMB  int `json:"free_disk_mb"`
 	DiscordRAM  int `json:"discord_bonus_ram_mb"`
+	// Phase 6: the other two pool sources, itemised so the panel can
+	// show where every unit came from — permanent Resource Store
+	// purchases (bought with Credits) and the membership tier bonus.
+	StoreCPU    int `json:"store_cpu_percent"`
+	StoreRAMMB  int `json:"store_ram_mb"`
+	StoreDiskMB int `json:"store_disk_mb"`
+	TierCPU     int `json:"tier_cpu_percent"`
+	TierRAMMB   int `json:"tier_ram_mb"`
+	TierDiskMB  int `json:"tier_disk_mb"`
 }
 
 func (s *Service) PoolFor(a *Account) (*Pool, error) {
@@ -367,6 +435,22 @@ func (s *Service) PoolFor(a *Account) (*Pool, error) {
 		p.DiscordRAM = DiscordBonusRAMMB
 		p.TotalRAMMB += DiscordBonusRAMMB
 	}
+	// Phase 6: membership tier bonus (RECOMMENDED figures — Plan v2
+	// names a membership ending as a pool-shrink cause but sets no
+	// tier pool numbers; see economy.go TierPoolBonus).
+	p.TierCPU, p.TierRAMMB, p.TierDiskMB = TierPoolBonus(a.Tier)
+	p.TotalCPU += p.TierCPU
+	p.TotalRAMMB += p.TierRAMMB
+	p.TotalDiskMB += p.TierDiskMB
+	// Phase 6: permanent Resource Store purchases.
+	sc, sr, sd, err := s.storePurchasesSum(a.ID)
+	if err != nil {
+		return nil, err
+	}
+	p.StoreCPU, p.StoreRAMMB, p.StoreDiskMB = sc, sr, sd
+	p.TotalCPU += sc
+	p.TotalRAMMB += sr
+	p.TotalDiskMB += sd
 	rows, err := s.store.query(
 		`SELECT kind, cpu_percent, ram_mb, disk_mb FROM workloads WHERE account_id=? AND state != 'deleted'`, a.ID)
 	if err != nil {
@@ -396,12 +480,12 @@ func (s *Service) PoolFor(a *Account) (*Pool, error) {
 
 func (s *Service) ActiveSuspension(accountID string) (*Suspension, error) {
 	row := s.store.queryRow(
-		`SELECT id, account_id, reason, started_at, ends_at, lifted_at FROM suspensions
+		`SELECT id, account_id, reason, level, started_at, ends_at, lifted_at FROM suspensions
 		 WHERE account_id=? AND lifted_at IS NULL ORDER BY started_at DESC LIMIT 1`, accountID)
 	var sus Suspension
 	var st, en string
 	var lifted sql.NullString
-	if err := row.Scan(&sus.ID, &sus.AccountID, &sus.Reason, &st, &en, &lifted); err != nil {
+	if err := row.Scan(&sus.ID, &sus.AccountID, &sus.Reason, &sus.Level, &st, &en, &lifted); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
@@ -421,6 +505,8 @@ func (s *Service) ActiveSuspension(accountID string) (*Suspension, error) {
 // FlagSuspicious is the DECIDED enforcement trigger: limit-crossing or
 // suspicious activity suspends ALL of the account's workloads for exactly
 // SuspensionDuration (1 hour in production), with audit + standing entries.
+// Phase 6: the ladder in enforcement.go builds on this level-1 core —
+// repeat offences escalate through RecordOffence instead.
 func (s *Service) FlagSuspicious(actorID, accountID, reason string) (*Suspension, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -429,23 +515,7 @@ func (s *Service) FlagSuspicious(actorID, accountID, reason string) (*Suspension
 	} else if existing != nil {
 		return existing, nil // already suspended; do not stack
 	}
-	now := s.clock.Now()
-	sus := &Suspension{ID: newID(), AccountID: accountID, Reason: reason, StartedAt: now, EndsAt: now.Add(s.SuspensionDuration)}
-	if _, err := s.store.exec(
-		`INSERT INTO suspensions(id, account_id, reason, started_at, ends_at) VALUES(?,?,?,?,?)`,
-		sus.ID, accountID, reason, fmtT(sus.StartedAt), fmtT(sus.EndsAt)); err != nil {
-		return nil, err
-	}
-	if _, err := s.store.exec(
-		`UPDATE workloads SET state='suspended', suspended_by=?, updated_at=? WHERE account_id=? AND state IN ('creating','running','stopped','queued','parked','hibernated')`,
-		sus.ID, fmtT(now), accountID); err != nil {
-		return nil, err
-	}
-	_, _ = s.store.exec(
-		`INSERT INTO standing_entries(account_id, kind, reason, created_at) VALUES(?,?,?,?)`,
-		accountID, "suspension", reason, fmtT(now))
-	s.audit(accountID, actorID, "enforcement.suspension_started", reason)
-	return sus, nil
+	return s.suspendLocked(actorID, accountID, reason, 1, s.SuspensionDuration)
 }
 
 // CheckSuspension lifts an expired suspension and restores its workloads
@@ -856,18 +926,10 @@ func (s *Service) onOverAlloc(a *Account, dimension string) {
 		`SELECT COUNT(*) FROM audit_log WHERE account_id=? AND action='workload.create_rejected_overalloc' AND created_at>=?`,
 		a.ID, cutoff).Scan(&n)
 	if n >= 5 {
-		// Inline of FlagSuspicious without re-taking writeMu.
-		if existing, _ := s.ActiveSuspension(a.ID); existing == nil {
-			now := s.clock.Now()
-			susID := newID()
-			_, _ = s.store.exec(`INSERT INTO suspensions(id, account_id, reason, started_at, ends_at) VALUES(?,?,?,?,?)`,
-				susID, a.ID, "repeated limit-crossing attempts (over-allocation probing)", fmtT(now), fmtT(now.Add(s.SuspensionDuration)))
-			_, _ = s.store.exec(`UPDATE workloads SET state='suspended', suspended_by=?, updated_at=? WHERE account_id=? AND state IN ('creating','running','stopped','queued','parked','hibernated')`,
-				susID, fmtT(now), a.ID)
-			_, _ = s.store.exec(`INSERT INTO standing_entries(account_id, kind, reason, created_at) VALUES(?,?,?,?)`,
-				a.ID, "suspension", "repeated limit-crossing attempts", fmtT(now))
-			s.audit(a.ID, "system", "enforcement.suspension_started", "repeated limit-crossing attempts")
-		}
+		// Phase 6: probing feeds the enforcement ladder (first offence
+		// is the same DECIDED 1-hour level-1 suspension as before;
+		// repeats within 30 days escalate).
+		_, _ = s.recordOffenceLocked("system", a.ID, "limit_probing", "repeated limit-crossing attempts (over-allocation probing)")
 	}
 }
 
@@ -1183,6 +1245,16 @@ func (s *Service) LedgerPost(accountID, actorID, currency string, amount int64, 
 // (Phase 5: the Runtime top-up must spend tokens and credit Runtime
 // atomically under the same lock).
 func (s *Service) ledgerPostLocked(accountID, actorID, currency string, amount int64, reason, idemKey string) (*LedgerEntry, bool, error) {
+	return s.ledgerPostLockedOpts(accountID, actorID, currency, amount, reason, idemKey, false)
+}
+
+// ledgerPostLockedOpts adds allowNegative for Phase 6 compensating
+// reversal entries ONLY (boost/invite take-backs): a fraud reversal
+// must be able to claw back currency the user already spent, driving
+// the derived balance negative rather than silently failing — the
+// history stays complete and auditable (Plan v2 §9). Ordinary spends
+// always pass allowNegative=false.
+func (s *Service) ledgerPostLockedOpts(accountID, actorID, currency string, amount int64, reason, idemKey string, allowNegative bool) (*LedgerEntry, bool, error) {
 	if !validCurrencies[currency] {
 		return nil, false, fmt.Errorf("%w: unknown currency", ErrValidation)
 	}
@@ -1206,7 +1278,7 @@ func (s *Service) ledgerPostLocked(accountID, actorID, currency string, amount i
 		existing.CreatedAt = parseT(ca)
 		return &existing, true, nil
 	}
-	if amount < 0 {
+	if amount < 0 && !allowNegative {
 		bal, err := s.Balance(accountID, currency)
 		if err != nil {
 			return nil, false, err

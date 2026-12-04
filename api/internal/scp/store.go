@@ -29,11 +29,22 @@ type Account struct {
 	Role            string `json:"role"` // user | admin
 	DiscordUsername string `json:"discord_username,omitempty"`
 	DiscordLinked   bool   `json:"discord_linked"`
-	// Phase 5: membership tier (free | plus | premium). The full
-	// membership ladder is the economy phase; Phase 5 only wires the
-	// tier into queue priority and the Runtime token rate.
-	Tier      string    `json:"tier"`
-	CreatedAt time.Time `json:"created_at"`
+	// Phase 5: membership tier (free | plus | premium). Phase 5 only
+	// wired the tier into queue priority and the Runtime token rate.
+	Tier string `json:"tier"`
+	// Phase 6: real membership state behind the tier — where it came
+	// from (tokens | cash_fake | admin), when it runs, and whether it
+	// auto-renews from Tokens at expiry (owner-enabled flag; default
+	// off). ReviewState is the enforcement ladder's level-3/4 marker
+	// ("" | "review" | "terminated"). AltSignal is the placeholder
+	// field alt-account signals land in (Phase 6 enforcement wiring).
+	MembershipSource    string     `json:"membership_source,omitempty"`
+	MembershipStartsAt  *time.Time `json:"membership_starts_at,omitempty"`
+	MembershipEndsAt    *time.Time `json:"membership_ends_at,omitempty"`
+	MembershipAutoRenew bool       `json:"membership_auto_renew"`
+	ReviewState         string     `json:"review_state,omitempty"`
+	AltSignal           string     `json:"alt_signal,omitempty"`
+	CreatedAt           time.Time  `json:"created_at"`
 
 	passwordHash string
 	// Runtime clock state (Phase 5), materialised by settlement.
@@ -130,9 +141,13 @@ type LedgerEntry struct {
 }
 
 type Suspension struct {
-	ID        string     `json:"id"`
-	AccountID string     `json:"account_id"`
-	Reason    string     `json:"reason"`
+	ID        string `json:"id"`
+	AccountID string `json:"account_id"`
+	Reason    string `json:"reason"`
+	// Level is the enforcement-ladder level (Phase 6): 1 = automatic
+	// 1 hour (DECIDED), 2 = 24 hours, 3 = until human review,
+	// 4 = termination. Phase 1-5 suspensions are all level 1.
+	Level     int        `json:"level"`
 	StartedAt time.Time  `json:"started_at"`
 	EndsAt    time.Time  `json:"ends_at"`
 	LiftedAt  *time.Time `json:"lifted_at,omitempty"`
@@ -299,6 +314,9 @@ func (s *Store) migrate() error {
 			tier TEXT NOT NULL DEFAULT 'free',
 			runtime_seconds INTEGER NOT NULL DEFAULT 259200,
 			runtime_updated_at TEXT NOT NULL DEFAULT '', runtime_lapsed_at TEXT NOT NULL DEFAULT '',
+			membership_source TEXT NOT NULL DEFAULT '', membership_starts_at TEXT NOT NULL DEFAULT '',
+			membership_ends_at TEXT NOT NULL DEFAULT '', membership_auto_renew INTEGER NOT NULL DEFAULT 0,
+			review_state TEXT NOT NULL DEFAULT '', alt_signal TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS sessions(
 			token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL)`,
@@ -325,6 +343,7 @@ func (s *Store) migrate() error {
 			created_at TEXT NOT NULL, UNIQUE(account_id, currency, idempotency_key))`,
 		`CREATE TABLE IF NOT EXISTS suspensions(
 			id TEXT PRIMARY KEY, account_id TEXT NOT NULL, reason TEXT NOT NULL,
+			level INTEGER NOT NULL DEFAULT 1,
 			started_at TEXT NOT NULL, ends_at TEXT NOT NULL, lifted_at TEXT)`,
 		`CREATE TABLE IF NOT EXISTS standing_entries(
 			id ` + autoID + `, account_id TEXT NOT NULL, kind TEXT NOT NULL,
@@ -341,6 +360,23 @@ func (s *Store) migrate() error {
 			used_cpu INTEGER NOT NULL DEFAULT 0, used_ram_mb INTEGER NOT NULL DEFAULT 0,
 			used_disk_mb INTEGER NOT NULL DEFAULT 0, running_count INTEGER NOT NULL DEFAULT 0,
 			last_heartbeat_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)`,
+		// Phase 6 tables: economy + claims + enforcement.
+		`CREATE TABLE IF NOT EXISTS store_purchases(
+			id TEXT PRIMARY KEY, account_id TEXT NOT NULL, item_id TEXT NOT NULL,
+			step INTEGER NOT NULL, price INTEGER NOT NULL, created_at TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS claims(
+			id TEXT PRIMARY KEY, account_id TEXT NOT NULL, type TEXT NOT NULL,
+			provider_ref TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'pending',
+			amount INTEGER NOT NULL DEFAULT 0, currency TEXT NOT NULL DEFAULT '',
+			detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
+			paid_at TEXT NOT NULL DEFAULT '', reversed_at TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE IF NOT EXISTS claim_tokens(
+			token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL,
+			created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE IF NOT EXISTS invites(
+			id TEXT PRIMARY KEY, inviter_id TEXT NOT NULL, invited_id TEXT NOT NULL,
+			state TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL,
+			paid_at TEXT NOT NULL DEFAULT '')`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
@@ -374,6 +410,14 @@ func (s *Store) migrate() error {
 		`ALTER TABLE workloads ADD COLUMN hibernated_at TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE workloads ADD COLUMN runtime_hold INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE workloads ADD COLUMN was_running INTEGER NOT NULL DEFAULT 0`,
+		// Phase 6 column additions (membership state, ladder, review).
+		`ALTER TABLE accounts ADD COLUMN membership_source TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE accounts ADD COLUMN membership_starts_at TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE accounts ADD COLUMN membership_ends_at TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE accounts ADD COLUMN membership_auto_renew INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE accounts ADD COLUMN review_state TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE accounts ADD COLUMN alt_signal TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE suspensions ADD COLUMN level INTEGER NOT NULL DEFAULT 1`,
 	} {
 		if _, err := s.db.Exec(q); err != nil && !strings.Contains(err.Error(), "duplicate column") && !strings.Contains(err.Error(), "already exists") {
 			return fmt.Errorf("migrate alter: %w", err)

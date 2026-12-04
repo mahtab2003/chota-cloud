@@ -60,6 +60,25 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/runtime", s.auth(s.handleRuntime))
 	s.mux.HandleFunc("POST /api/runtime/topup", s.auth(s.handleRuntimeTopup))
 	s.mux.HandleFunc("POST /api/admin/accounts/{id}/tier", s.admin(s.handleAdminSetTier))
+	// Phase 6: memberships, Resource Store, claim centre, banners,
+	// provider callbacks (signed, no session), enforcement ladder.
+	s.mux.HandleFunc("GET /api/membership", s.auth(s.handleMembership))
+	s.mux.HandleFunc("POST /api/membership/buy", s.auth(s.handleMembershipBuy))
+	s.mux.HandleFunc("POST /api/membership/auto-renew", s.auth(s.handleMembershipAutoRenew))
+	s.mux.HandleFunc("POST /api/membership/checkout", s.auth(s.handleMembershipCheckout))
+	s.mux.HandleFunc("POST /api/providers/fake-pay/callback", s.handleFakePayCallback)
+	s.mux.HandleFunc("GET /api/store", s.auth(s.handleStore))
+	s.mux.HandleFunc("POST /api/store/buy", s.auth(s.handleStoreBuy))
+	s.mux.HandleFunc("GET /api/claims", s.auth(s.handleClaims))
+	s.mux.HandleFunc("POST /api/claims/daily", s.auth(s.handleClaimDaily))
+	s.mux.HandleFunc("POST /api/claims/link/start", s.auth(s.handleLinkStart))
+	s.mux.HandleFunc("POST /api/claims/link/complete", s.handleLinkComplete)
+	s.mux.HandleFunc("POST /api/claims/invite", s.auth(s.handleInviteCreate))
+	s.mux.HandleFunc("POST /api/providers/discord/boost", s.handleBoostRegister)
+	s.mux.HandleFunc("POST /api/providers/discord/boost-ended", s.handleBoostEnded)
+	s.mux.HandleFunc("GET /api/banners", s.auth(s.handleBanners))
+	s.mux.HandleFunc("POST /api/admin/accounts/{id}/offence", s.admin(s.handleAdminOffence))
+	s.mux.HandleFunc("POST /api/admin/accounts/{id}/review", s.admin(s.handleAdminReview))
 }
 
 type handlerFunc func(w http.ResponseWriter, r *http.Request, a *Account)
@@ -103,8 +122,10 @@ func writeErr(w http.ResponseWriter, err error) {
 		code = 403
 	case errors.Is(err, ErrNotFound):
 		code = 404
-	case errors.Is(err, ErrOverAllocation), errors.Is(err, ErrInsufficientFunds), errors.Is(err, ErrDuplicateUsername), errors.Is(err, ErrRuntimeExhausted):
+	case errors.Is(err, ErrOverAllocation), errors.Is(err, ErrInsufficientFunds), errors.Is(err, ErrDuplicateUsername), errors.Is(err, ErrRuntimeExhausted), errors.Is(err, ErrAlreadyClaimed), errors.Is(err, ErrClaimCap), errors.Is(err, ErrStoreCap):
 		code = 409
+	case errors.Is(err, ErrClaimToken):
+		code = 400
 	}
 	writeJSON(w, code, map[string]string{"error": err.Error()})
 }
@@ -584,6 +605,276 @@ func (s *Server) handleAdminSetTier(w http.ResponseWriter, r *http.Request, a *A
 		return
 	}
 	writeJSON(w, 200, target)
+}
+
+// ---------- Phase 6 handlers: membership / store / claims / enforcement ----------
+
+func (s *Server) handleMembership(w http.ResponseWriter, r *http.Request, a *Account) {
+	st, err := s.svc.MembershipStatus(a.ID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, st)
+}
+
+func (s *Server) handleMembershipBuy(w http.ResponseWriter, r *http.Request, a *Account) {
+	var b struct {
+		Tier           string `json:"tier"`
+		AutoRenew      bool   `json:"auto_renew"`
+		IdempotencyKey string `json:"idempotency_key"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	st, replay, err := s.svc.BuyMembership(a, b.Tier, b.AutoRenew, b.IdempotencyKey)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"membership": st, "idempotent_replay": replay})
+}
+
+func (s *Server) handleMembershipAutoRenew(w http.ResponseWriter, r *http.Request, a *Account) {
+	var b struct {
+		Enabled bool `json:"enabled"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	st, err := s.svc.SetMembershipAutoRenew(a, b.Enabled)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, st)
+}
+
+func (s *Server) handleMembershipCheckout(w http.ResponseWriter, r *http.Request, a *Account) {
+	var b struct {
+		Tier string `json:"tier"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	ref, amount, err := s.svc.CheckoutMembershipCash(a, b.Tier)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{
+		"checkout_ref": ref, "amount_eur_cents": amount,
+		"provider": s.svc.Payments.Name(),
+		"warning":  "FAKE provider — no real payment is taken; the real Stripe integration is a later phase (owner supplies the account).",
+	})
+}
+
+// handleFakePayCallback is the FAKE payment provider's completion
+// callback: HMAC-signed, idempotent, no session (providers have no
+// user session). It grants the membership the checkout was for.
+func (s *Server) handleFakePayCallback(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Ref       string `json:"ref"`
+		Payload   string `json:"payload"`
+		Signature string `json:"signature"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	st, replay, err := s.svc.CompleteMembershipCash(b.Ref, []byte(b.Payload), b.Signature)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"membership": st, "idempotent_replay": replay})
+}
+
+func (s *Server) handleStore(w http.ResponseWriter, r *http.Request, a *Account) {
+	items, history, err := s.svc.StoreState(a.ID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	pool, err := s.svc.PoolFor(a)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": items, "history": history, "pool": pool})
+}
+
+func (s *Server) handleStoreBuy(w http.ResponseWriter, r *http.Request, a *Account) {
+	var b struct {
+		ItemID         string `json:"item_id"`
+		IdempotencyKey string `json:"idempotency_key"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	p, replay, err := s.svc.BuyStoreItem(a, b.ItemID, b.IdempotencyKey)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"purchase": p, "idempotent_replay": replay})
+}
+
+func (s *Server) handleClaims(w http.ResponseWriter, r *http.Request, a *Account) {
+	st, err := s.svc.ClaimCentre(a.ID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, st)
+}
+
+func (s *Server) handleClaimDaily(w http.ResponseWriter, r *http.Request, a *Account) {
+	res, replay, err := s.svc.ClaimDaily(a)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"daily": res, "idempotent_replay": replay})
+}
+
+func (s *Server) handleLinkStart(w http.ResponseWriter, r *http.Request, a *Account) {
+	start, err := s.svc.StartLinkClaim(a)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 201, start)
+}
+
+// handleLinkComplete is the sponsored-link provider callback: the
+// single-use token is the credential (no session). The panel calls
+// it with the token in the JSON body or the ?token= query param.
+func (s *Server) handleLinkComplete(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if r.Method == "POST" && r.Body != nil && token == "" {
+		var b struct {
+			Token string `json:"token"`
+		}
+		if decode(w, r, &b) {
+			token = b.Token
+		} else {
+			return
+		}
+	}
+	c, err := s.svc.CompleteLinkClaim(token)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"claim": c})
+}
+
+func (s *Server) handleInviteCreate(w http.ResponseWriter, r *http.Request, a *Account) {
+	var b struct {
+		Username string `json:"username"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	inv, err := s.svc.CreateInvite(a, b.Username)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 201, inv)
+}
+
+// handleBoostRegister / handleBoostEnded are the future Discord
+// bot's endpoints: HMAC-signed payloads, no user session.
+func (s *Server) handleBoostRegister(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		BoostEvent
+		Signature string `json:"signature"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	c, replay, err := s.svc.RegisterBoost(b.BoostEvent, b.Signature)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"claim": c, "idempotent_replay": replay})
+}
+
+func (s *Server) handleBoostEnded(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		BoostEvent
+		Signature string `json:"signature"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	c, reversed, err := s.svc.EndBoost(b.BoostEvent, b.Signature)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"claim": c, "reversed": reversed})
+}
+
+func (s *Server) handleBanners(w http.ResponseWriter, r *http.Request, a *Account) {
+	slots := s.svc.BannersFor(a)
+	if slots == nil {
+		slots = []BannerSlot{}
+	}
+	writeJSON(w, 200, map[string]any{"banners": slots})
+}
+
+func (s *Server) handleAdminOffence(w http.ResponseWriter, r *http.Request, a *Account) {
+	var b struct {
+		Class  string `json:"class"`
+		Detail string `json:"detail"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	if b.Class == "" {
+		b.Class = "admin"
+	}
+	if b.Detail == "" {
+		b.Detail = "offence recorded by admin"
+	}
+	target, err := s.svc.AccountByID(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	sus, err := s.svc.RecordOffence(a.ID, target.ID, b.Class, b.Detail)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, sus)
+}
+
+func (s *Server) handleAdminReview(w http.ResponseWriter, r *http.Request, a *Account) {
+	var b struct {
+		Action string `json:"action"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	target, err := s.svc.AccountByID(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.svc.ResolveReview(a.ID, target.ID, b.Action); err != nil {
+		writeErr(w, err)
+		return
+	}
+	fresh, err := s.svc.AccountByID(target.ID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, fresh)
 }
 
 func (s *Server) handleAdminFlag(w http.ResponseWriter, r *http.Request, a *Account) {

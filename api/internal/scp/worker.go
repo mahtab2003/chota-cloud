@@ -35,12 +35,24 @@ type TickResult struct {
 	LimboHibernated   int
 	LimboDeleted      int
 	QueueStarted      int
+	// Phase 6 passes.
+	MembershipsSettled int
+	InvitesPaid        int
 }
 
 func (w *Worker) Tick() TickResult {
 	var res TickResult
 	if n, err := w.svc.RestoreExpiredSuspensions(); err == nil {
 		res.SuspensionsLifted = n
+	}
+	// Phase 6: membership expiry / auto-renew / downgrade-settle and
+	// invite retention payouts run before the queue pass so a
+	// downgrade's allowance cuts land before anything new starts.
+	if n, err := w.svc.MembershipTick(); err == nil {
+		res.MembershipsSettled = n
+	}
+	if n, err := w.svc.SettleInvites(); err == nil {
+		res.InvitesPaid = n
 	}
 	if n, err := w.svc.RuntimeTick(); err == nil {
 		res.RuntimeDeleted = n

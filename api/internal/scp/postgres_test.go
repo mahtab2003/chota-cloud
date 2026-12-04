@@ -73,6 +73,11 @@ func TestPostgresMigrateEmitsSerialDDL(t *testing.T) {
 	mock.ExpectExec(`BIGSERIAL PRIMARY KEY`).WillReturnResult(sqlmock.NewResult(0, 0)) // standing_entries
 	mock.ExpectExec(`BIGSERIAL PRIMARY KEY`).WillReturnResult(sqlmock.NewResult(0, 0)) // audit_log
 	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS nodes`).WillReturnResult(sqlmock.NewResult(0, 0))
+	// Phase 6 CREATEs, same pattern.
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS store_purchases`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS claims`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS claim_tokens`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS invites`).WillReturnResult(sqlmock.NewResult(0, 0))
 	// Phase 2 ALTERs fail on a fresh Postgres ("already exists" path is
 	// for sqlite wording; pg returns a duplicate-column error that the
 	// migrator also tolerates) — simulate success here.
@@ -98,6 +103,14 @@ func TestPostgresMigrateEmitsSerialDDL(t *testing.T) {
 	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN hibernated_at`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN runtime_hold`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN was_running`).WillReturnResult(sqlmock.NewResult(0, 0))
+	// Phase 6 ALTERs, same pattern.
+	mock.ExpectExec(`ALTER TABLE accounts ADD COLUMN membership_source`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE accounts ADD COLUMN membership_starts_at`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE accounts ADD COLUMN membership_ends_at`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE accounts ADD COLUMN membership_auto_renew`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE accounts ADD COLUMN review_state`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE accounts ADD COLUMN alt_signal`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE suspensions ADD COLUMN level`).WillReturnResult(sqlmock.NewResult(0, 0))
 	if err := s.migrate(); err != nil {
 		t.Fatalf("postgres migrate: %v", err)
 	}

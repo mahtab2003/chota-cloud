@@ -33,11 +33,11 @@ func main() {
 
 	svc := scp.NewService(store, scp.NewMockProvisioner(), scp.RealClock{})
 
-	// Phase 2: background suspension restorer — lifts expired 1-hour
-	// suspensions on time even if the user never returns (Phase 1 only
-	// restored lazily on the account's next authenticated request; that
-	// lazy path still exists as a backstop).
-	go scp.NewRestorer(svc, 30*time.Second).Run(context.Background())
+	// Background lifecycle worker: the Phase 2 suspension restorer is
+	// one pass of it; Phase 5 adds Runtime settlement/grace, limbo
+	// transitions and start-queue release (see worker.go). The lazy
+	// restore-on-authenticate backstop from Phase 1 still exists.
+	go scp.NewWorker(svc, 30*time.Second).Run(context.Background())
 
 	// Seed admin if absent (documented in README; dev only).
 	if _, err := svc.CreateAccount("admin", adminPassword, "admin"); err != nil && err != scp.ErrDuplicateUsername {

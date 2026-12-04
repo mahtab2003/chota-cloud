@@ -67,6 +67,7 @@ func TestPostgresMigrateEmitsSerialDDL(t *testing.T) {
 	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS accounts`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS sessions`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS workloads`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS backups`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`BIGSERIAL PRIMARY KEY`).WillReturnResult(sqlmock.NewResult(0, 0)) // ledger_entries
 	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS suspensions`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`BIGSERIAL PRIMARY KEY`).WillReturnResult(sqlmock.NewResult(0, 0)) // standing_entries
@@ -85,6 +86,18 @@ func TestPostgresMigrateEmitsSerialDDL(t *testing.T) {
 	// Phase 4 ALTERs, same pattern.
 	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN ci_user`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN ssh_keys`).WillReturnResult(sqlmock.NewResult(0, 0))
+	// Phase 5 ALTERs, same pattern.
+	mock.ExpectExec(`ALTER TABLE accounts ADD COLUMN tier`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE accounts ADD COLUMN runtime_seconds`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE accounts ADD COLUMN runtime_updated_at`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE accounts ADD COLUMN runtime_lapsed_at`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN last_activity_at`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN queued_at`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN queue_priority`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN limbo_since`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN hibernated_at`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN runtime_hold`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN was_running`).WillReturnResult(sqlmock.NewResult(0, 0))
 	if err := s.migrate(); err != nil {
 		t.Fatalf("postgres migrate: %v", err)
 	}

@@ -25,6 +25,8 @@ var (
 	ErrOverAllocation     = errors.New("pool over-allocation")
 	ErrDuplicateUsername  = errors.New("username taken")
 	ErrInvalidCredentials = errors.New("invalid credentials")
+	// Phase 5: the account's Runtime clock is at zero (VPS kinds).
+	ErrRuntimeExhausted = errors.New("runtime exhausted")
 )
 
 // OverAllocError carries which pool dimension failed.
@@ -49,6 +51,19 @@ type Service struct {
 	// SuspensionDuration is DECIDED at exactly 1 hour in production;
 	// injectable so tests can use a fake clock instead of waiting.
 	SuspensionDuration time.Duration
+	// Phase 5 lifecycle-automation configuration (see config.go for
+	// the Plan v2 defaults). All fields are plain values so tests can
+	// shrink thresholds instead of waiting.
+	LimboStopAfter      time.Duration // idle -> parked (limbo stop)
+	LimboHibernateAfter time.Duration // parked -> hibernated
+	LimboDeleteAfter    time.Duration // hibernated -> deleted
+	BackupSlots         int           // user backups per game workload
+	RuntimeGrace        time.Duration // lapse -> deletion eligibility
+	// MockCapacity gates the in-process mock "platform" for the start
+	// queue: zero in every dimension means unlimited (dev default).
+	MockCapacityCPU    int
+	MockCapacityRAMMB  int
+	MockCapacityDiskMB int
 	// writeMu serialises pool + ledger mutations (the plan's per-account
 	// lock; a single platform-wide lock is the conservative Phase 1 form).
 	writeMu sync.Mutex
@@ -60,6 +75,12 @@ func NewService(store *Store, prov Provisioner, clock Clock) *Service {
 		provFactory:  func(n *Node) (Provisioner, error) { return NewProxmoxFromNode(n) },
 		agentFactory: func(n *Node) (Provisioner, error) { return NewAgentFromNode(n) },
 		drivers:      map[string]Provisioner{},
+		// Phase 5 defaults from Plan v2 (see config.go).
+		LimboStopAfter:      DefaultLimboStopAfter,
+		LimboHibernateAfter: DefaultLimboHibernateAfter,
+		LimboDeleteAfter:    DefaultLimboDeleteAfter,
+		BackupSlots:         DefaultBackupSlots,
+		RuntimeGrace:        DefaultRuntimeGrace,
 	}
 }
 
@@ -184,29 +205,31 @@ func (s *Service) CreateAccount(username, password, role string) (*Account, erro
 	if err != nil {
 		return nil, err
 	}
-	a := &Account{ID: newID(), Username: username, Role: role, CreatedAt: s.clock.Now(), passwordHash: hash}
+	a := &Account{ID: newID(), Username: username, Role: role, Tier: "free", CreatedAt: s.clock.Now(), passwordHash: hash}
 	_, err = s.store.exec(
-		`INSERT INTO accounts(id, username, password_hash, role, discord_username, created_at) VALUES(?,?,?,?,?,?)`,
-		a.ID, a.Username, hash, a.Role, "", fmtT(a.CreatedAt))
+		`INSERT INTO accounts(id, username, password_hash, role, discord_username, tier, runtime_seconds, runtime_updated_at, created_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+		a.ID, a.Username, hash, a.Role, "", "free", RuntimeInitialSeconds, fmtT(a.CreatedAt), fmtT(a.CreatedAt))
 	if err != nil {
 		if isUniqueViolation(err) {
 			return nil, ErrDuplicateUsername
 		}
 		return nil, err
 	}
-	s.audit(a.ID, a.ID, "account.register", "starter pool granted: cpu=100% ram=1024MB disk=10240MB (DECIDED)")
+	s.audit(a.ID, a.ID, "account.register", "starter pool granted: cpu=100% ram=1024MB disk=10240MB (DECIDED); runtime granted: 3 days (Plan v2 COPIED)")
 	return a, nil
 }
 
+const accountCols = `id, username, password_hash, role, discord_username, tier, runtime_seconds, runtime_updated_at, runtime_lapsed_at, created_at`
+
 func (s *Service) accountByUsername(username string) (*Account, error) {
 	row := s.store.queryRow(
-		`SELECT id, username, password_hash, role, discord_username, created_at FROM accounts WHERE username=?`, username)
+		`SELECT `+accountCols+` FROM accounts WHERE username=?`, username)
 	return scanAccount(row)
 }
 
 func (s *Service) AccountByID(id string) (*Account, error) {
 	row := s.store.queryRow(
-		`SELECT id, username, password_hash, role, discord_username, created_at FROM accounts WHERE id=?`, id)
+		`SELECT `+accountCols+` FROM accounts WHERE id=?`, id)
 	return scanAccount(row)
 }
 
@@ -214,8 +237,8 @@ type scanner interface{ Scan(dest ...any) error }
 
 func scanAccount(r scanner) (*Account, error) {
 	var a Account
-	var du, ca string
-	if err := r.Scan(&a.ID, &a.Username, &a.passwordHash, &a.Role, &du, &ca); err != nil {
+	var du, ca, rUpd, rLap string
+	if err := r.Scan(&a.ID, &a.Username, &a.passwordHash, &a.Role, &du, &a.Tier, &a.runtimeSeconds, &rUpd, &rLap, &ca); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, ErrNotFound
 		}
@@ -224,6 +247,15 @@ func scanAccount(r scanner) (*Account, error) {
 	a.DiscordUsername = du
 	a.DiscordLinked = du != ""
 	a.CreatedAt = parseT(ca)
+	if rUpd != "" {
+		a.runtimeUpdated = parseT(rUpd)
+	}
+	if rLap != "" {
+		a.runtimeLapsedAt = parseT(rLap)
+	}
+	if a.Tier == "" {
+		a.Tier = "free"
+	}
 	return &a, nil
 }
 
@@ -401,7 +433,7 @@ func (s *Service) FlagSuspicious(actorID, accountID, reason string) (*Suspension
 		return nil, err
 	}
 	if _, err := s.store.exec(
-		`UPDATE workloads SET state='suspended', suspended_by=?, updated_at=? WHERE account_id=? AND state IN ('creating','running','stopped')`,
+		`UPDATE workloads SET state='suspended', suspended_by=?, updated_at=? WHERE account_id=? AND state IN ('creating','running','stopped','queued','parked','hibernated')`,
 		sus.ID, fmtT(now), accountID); err != nil {
 		return nil, err
 	}
@@ -714,8 +746,26 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 		}
 	}
 
+	// Phase 5 Runtime gate: VPS kinds (container/vm) may only be
+	// created while the account's Runtime balance is positive.
+	if kind == "container" || kind == "vm" {
+		// NB: writeMu is already held here (create path) — the Locked
+		// variants are the ones that do not re-take it.
+		if err := s.settleRuntimeLocked(a.ID); err != nil {
+			return nil, err
+		}
+		st, err := s.runtimeStatusLocked(a.ID)
+		if err != nil {
+			return nil, err
+		}
+		if st.BalanceSeconds <= 0 {
+			return nil, ErrRuntimeExhausted
+		}
+	}
+
 	w := &Workload{ID: newID(), AccountID: a.ID, Name: name, Kind: kind, CPUPercent: cpu, RAMMB: ram, DiskMB: disk,
-		State: "creating", Driver: driverName, NodeID: wNodeID, CreatedAt: s.clock.Now(), UpdatedAt: s.clock.Now()}
+		State: "creating", Driver: driverName, NodeID: wNodeID, CreatedAt: s.clock.Now(), UpdatedAt: s.clock.Now(),
+		LastActivityAt: s.clock.Now(), QueuePriority: TierPriority(a.Tier)}
 	if tmpl != nil {
 		w.TemplateID = tmpl.ID
 		w.Image = tmpl.Image
@@ -736,29 +786,58 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 	w.CIUser = o.CIUser
 	w.CIPassword = o.CIPassword // transient: handed to the driver below, never persisted
 	w.SSHKeys = o.SSHKeys
-	pid, err := prov.Create(w)
-	if err != nil {
-		// Partial-failure rollback: nothing is persisted, so the pool
-		// reservation (which is computed from persisted rows) is never
-		// taken — and neither is the port block, which is allocated
-		// from persisted rows the same way.
-		s.audit(a.ID, a.ID, "workload.create_failed", name+": "+err.Error())
-		return nil, err
+	// Phase 5 start queue: if the target node (or the mock platform)
+	// is at capacity, the create is QUEUED instead of failing or
+	// provisioning. The pool reservation is still taken (the row is
+	// persisted), the driver is only called when the queue worker
+	// releases the workload.
+	queued := false
+	if ok, cerr := s.capacityOK(w); cerr != nil {
+		return nil, cerr
+	} else if !ok {
+		queued = true
 	}
-	w.ProviderID = pid
-	w.State = "stopped"
+	var pid string
+	if !queued {
+		var err error
+		pid, err = prov.Create(w)
+		if err != nil {
+			// Partial-failure rollback: nothing is persisted, so the pool
+			// reservation (which is computed from persisted rows) is never
+			// taken — and neither is the port block, which is allocated
+			// from persisted rows the same way.
+			s.audit(a.ID, a.ID, "workload.create_failed", name+": "+err.Error())
+			return nil, err
+		}
+		w.ProviderID = pid
+		w.State = "stopped"
+	} else {
+		now := s.clock.Now()
+		w.State = "queued"
+		w.QueuedAt = &now
+	}
 	portsJSON, _ := json.Marshal(w.Ports)
 	envJSON, _ := json.Marshal(w.Env)
+	queuedAt := ""
+	if w.QueuedAt != nil {
+		queuedAt = fmtT(*w.QueuedAt)
+	}
 	_, err = s.store.exec(
-		`INSERT INTO workloads(id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, ci_user, ssh_keys, created_at, updated_at)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO workloads(id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, ci_user, ssh_keys, last_activity_at, queued_at, queue_priority, created_at, updated_at)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		w.ID, w.AccountID, w.Name, w.Kind, w.CPUPercent, w.RAMMB, w.DiskMB, w.State, w.ProviderID, w.Driver, w.NodeID,
-		w.TemplateID, w.Image, string(portsJSON), string(envJSON), w.CIUser, w.SSHKeys, fmtT(w.CreatedAt), fmtT(w.UpdatedAt))
+		w.TemplateID, w.Image, string(portsJSON), string(envJSON), w.CIUser, w.SSHKeys, fmtT(w.LastActivityAt), queuedAt, w.QueuePriority, fmtT(w.CreatedAt), fmtT(w.UpdatedAt))
 	if err != nil {
-		_ = prov.Delete(pid)
+		if pid != "" {
+			_ = prov.Delete(pid)
+		}
 		return nil, err
 	}
-	s.audit(a.ID, a.ID, "workload.create", fmt.Sprintf("%s %s cpu=%d ram=%d disk=%d", kind, name, c, r, d))
+	if queued {
+		s.audit(a.ID, a.ID, "workload.queued", fmt.Sprintf("%s %s queued at create: node/platform at capacity", kind, name))
+	} else {
+		s.audit(a.ID, a.ID, "workload.create", fmt.Sprintf("%s %s cpu=%d ram=%d disk=%d", kind, name, c, r, d))
+	}
 	return w, nil
 }
 
@@ -779,7 +858,7 @@ func (s *Service) onOverAlloc(a *Account, dimension string) {
 			susID := newID()
 			_, _ = s.store.exec(`INSERT INTO suspensions(id, account_id, reason, started_at, ends_at) VALUES(?,?,?,?,?)`,
 				susID, a.ID, "repeated limit-crossing attempts (over-allocation probing)", fmtT(now), fmtT(now.Add(s.SuspensionDuration)))
-			_, _ = s.store.exec(`UPDATE workloads SET state='suspended', suspended_by=?, updated_at=? WHERE account_id=? AND state IN ('creating','running','stopped')`,
+			_, _ = s.store.exec(`UPDATE workloads SET state='suspended', suspended_by=?, updated_at=? WHERE account_id=? AND state IN ('creating','running','stopped','queued','parked','hibernated')`,
 				susID, fmtT(now), a.ID)
 			_, _ = s.store.exec(`INSERT INTO standing_entries(account_id, kind, reason, created_at) VALUES(?,?,?,?)`,
 				a.ID, "suspension", "repeated limit-crossing attempts", fmtT(now))
@@ -790,7 +869,7 @@ func (s *Service) onOverAlloc(a *Account, dimension string) {
 
 func (s *Service) ListWorkloads(accountID string) ([]Workload, error) {
 	rows, err := s.store.query(
-		`SELECT id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, ci_user, ssh_keys, created_at, updated_at
+		`SELECT `+workloadCols+`
 		 FROM workloads WHERE account_id=? AND state!='deleted' ORDER BY created_at`, accountID)
 	if err != nil {
 		return nil, err
@@ -802,6 +881,7 @@ func (s *Service) ListWorkloads(accountID string) ([]Workload, error) {
 		if err != nil {
 			return nil, err
 		}
+		s.decorateWorkload(w)
 		out = append(out, *w)
 	}
 	return out, rows.Err()
@@ -809,7 +889,7 @@ func (s *Service) ListWorkloads(accountID string) ([]Workload, error) {
 
 func (s *Service) GetWorkload(accountID, id string) (*Workload, error) {
 	row := s.store.queryRow(
-		`SELECT id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, ci_user, ssh_keys, created_at, updated_at
+		`SELECT `+workloadCols+`
 		 FROM workloads WHERE id=? AND account_id=? AND state!='deleted'`, id, accountID)
 	w, err := scanWorkload(row)
 	if err != nil {
@@ -818,13 +898,17 @@ func (s *Service) GetWorkload(accountID, id string) (*Workload, error) {
 		}
 		return nil, err
 	}
+	s.decorateWorkload(w)
 	return w, nil
 }
 
+const workloadCols = `id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, ci_user, ssh_keys, last_activity_at, queued_at, queue_priority, limbo_since, hibernated_at, runtime_hold, was_running, created_at, updated_at`
+
 func scanWorkload(r scanner) (*Workload, error) {
 	var w Workload
-	var ca, ua, portsJSON, envJSON string
-	if err := r.Scan(&w.ID, &w.AccountID, &w.Name, &w.Kind, &w.CPUPercent, &w.RAMMB, &w.DiskMB, &w.State, &w.ProviderID, &w.Driver, &w.NodeID, &w.TemplateID, &w.Image, &portsJSON, &envJSON, &w.CIUser, &w.SSHKeys, &ca, &ua); err != nil {
+	var ca, ua, portsJSON, envJSON, la, qa, ls, ha string
+	var rHold, wasRun int
+	if err := r.Scan(&w.ID, &w.AccountID, &w.Name, &w.Kind, &w.CPUPercent, &w.RAMMB, &w.DiskMB, &w.State, &w.ProviderID, &w.Driver, &w.NodeID, &w.TemplateID, &w.Image, &portsJSON, &envJSON, &w.CIUser, &w.SSHKeys, &la, &qa, &w.QueuePriority, &ls, &ha, &rHold, &wasRun, &ca, &ua); err != nil {
 		return nil, err
 	}
 	if portsJSON != "" {
@@ -833,6 +917,23 @@ func scanWorkload(r scanner) (*Workload, error) {
 	if envJSON != "" {
 		_ = json.Unmarshal([]byte(envJSON), &w.Env)
 	}
+	if la != "" {
+		w.LastActivityAt = parseT(la)
+	}
+	if qa != "" {
+		t := parseT(qa)
+		w.QueuedAt = &t
+	}
+	if ls != "" {
+		t := parseT(ls)
+		w.LimboSince = &t
+	}
+	if ha != "" {
+		t := parseT(ha)
+		w.HibernatedAt = &t
+	}
+	w.RuntimeHold = rHold != 0
+	w.wasRunning = wasRun != 0
 	w.CreatedAt, w.UpdatedAt = parseT(ca), parseT(ua)
 	return &w, nil
 }
@@ -848,7 +949,12 @@ func (s *Service) WorkloadLogs(a *Account, id string, tail int) (string, error) 
 	if !ok {
 		return "", fmt.Errorf("%w: logs are not available for the %s driver", ErrValidation, w.Driver)
 	}
-	return lt.Logs(w.ProviderID, tail)
+	out, err := lt.Logs(w.ProviderID, tail)
+	if err == nil {
+		// Phase 5: console/log access counts as activity for limbo.
+		_ = s.touchActivity(w)
+	}
+	return out, err
 }
 
 func (s *Service) StartWorkload(a *Account, id string) (*Workload, error) {
@@ -862,13 +968,68 @@ func (s *Service) StartWorkload(a *Account, id string) (*Workload, error) {
 	if w.State == "suspended" {
 		return nil, ErrSuspended
 	}
-	if w.State != "stopped" {
+	if w.State == "queued" {
+		return w, nil // already waiting for capacity; position is on the workload
+	}
+	if w.State != "stopped" && w.State != "parked" && w.State != "hibernated" {
 		return nil, fmt.Errorf("%w: cannot start from state %s", ErrValidation, w.State)
 	}
-	if err := s.provFor(w).Start(w.ProviderID); err != nil {
+	if w.RuntimeHold {
+		return nil, ErrRuntimeExhausted
+	}
+	// Phase 5 Runtime gate: VPS kinds cannot start on an empty clock.
+	if w.Kind == "container" || w.Kind == "vm" {
+		st, err := s.RuntimeStatus(a.ID) // settles the clock first
+		if err != nil {
+			return nil, err
+		}
+		if st.BalanceSeconds <= 0 {
+			return nil, ErrRuntimeExhausted
+		}
+	}
+	// Phase 5 queue: at capacity, a start request queues instead of
+	// failing. The queue worker releases it when capacity frees.
+	if ok, err := s.capacityOK(w); err != nil {
+		return nil, err
+	} else if !ok {
+		return s.enqueueWorkload(a, w, "start requested at capacity")
+	}
+	if err := s.startViaDriver(a, w); err != nil {
 		return nil, err
 	}
-	return s.setWorkloadState(a, w, "running", "workload.start")
+	return s.GetWorkload(a.ID, id)
+}
+
+// startViaDriver performs the actual driver create (for workloads
+// queued before provisioning) + start, and records the running state.
+// Caller has already checked capacity, suspension and Runtime.
+func (s *Service) startViaDriver(a *Account, w *Workload) error {
+	prov := s.provFor(w)
+	if w.ProviderID == "" {
+		pid, err := prov.Create(w)
+		if err != nil {
+			return err
+		}
+		w.ProviderID = pid
+		if _, err := s.store.exec(`UPDATE workloads SET provider_id=? WHERE id=?`, pid, w.ID); err != nil {
+			_ = prov.Delete(pid)
+			return err
+		}
+		s.audit(a.ID, a.ID, "workload.create", w.Kind+" "+w.Name+" (released from queue)")
+	}
+	if err := prov.Start(w.ProviderID); err != nil {
+		return err
+	}
+	now := s.clock.Now()
+	if _, err := s.store.exec(
+		`UPDATE workloads SET state='running', queued_at='', limbo_since='', hibernated_at='', last_activity_at=?, updated_at=? WHERE id=?`,
+		fmtT(now), fmtT(now), w.ID); err != nil {
+		return err
+	}
+	w.State, w.UpdatedAt, w.LastActivityAt = "running", now, now
+	w.QueuedAt, w.LimboSince, w.HibernatedAt = nil, nil, nil
+	s.audit(a.ID, a.ID, "workload.start", w.Kind+" "+w.Name)
+	return nil
 }
 
 func (s *Service) StopWorkload(a *Account, id string) (*Workload, error) {
@@ -878,6 +1039,18 @@ func (s *Service) StopWorkload(a *Account, id string) (*Workload, error) {
 	}
 	if w.State == "suspended" {
 		return nil, ErrSuspended
+	}
+	if w.State == "queued" {
+		// Dequeue: back to stopped (provisioning, if it ever happened,
+		// is untouched; a never-provisioned workload simply waits as
+		// a stopped row until started again).
+		now := s.clock.Now()
+		if _, err := s.store.exec(`UPDATE workloads SET state='stopped', queued_at='', updated_at=? WHERE id=?`, fmtT(now), w.ID); err != nil {
+			return nil, err
+		}
+		w.State, w.QueuedAt = "stopped", nil
+		s.audit(a.ID, a.ID, "workload.dequeued", w.Kind+" "+w.Name)
+		return w, nil
 	}
 	if w.State != "running" {
 		return nil, fmt.Errorf("%w: cannot stop from state %s", ErrValidation, w.State)
@@ -896,8 +1069,20 @@ func (s *Service) DeleteWorkload(a *Account, id string) error {
 	if w.State == "suspended" {
 		return ErrSuspended
 	}
-	if err := s.provFor(w).Delete(w.ProviderID); err != nil {
-		return err
+	if w.ProviderID != "" {
+		if err := s.provFor(w).Delete(w.ProviderID); err != nil {
+			return err
+		}
+	}
+	// Phase 5: backups of a deleted workload go with it (records and
+	// driver archives alike).
+	if bks, err := s.backupsForWorkload(w.ID); err == nil {
+		if bd, ok := s.provFor(w).(BackupDriver); ok {
+			for _, b := range bks {
+				_ = bd.DeleteBackup(w.ProviderID, b.ArchiveRef)
+			}
+		}
+		_, _ = s.store.exec(`DELETE FROM backups WHERE workload_id=?`, w.ID)
 	}
 	_, err = s.store.exec(`DELETE FROM workloads WHERE id=?`, w.ID)
 	if err != nil {
@@ -909,10 +1094,10 @@ func (s *Service) DeleteWorkload(a *Account, id string) error {
 
 func (s *Service) setWorkloadState(a *Account, w *Workload, state, action string) (*Workload, error) {
 	now := s.clock.Now()
-	if _, err := s.store.exec(`UPDATE workloads SET state=?, updated_at=? WHERE id=?`, state, fmtT(now), w.ID); err != nil {
+	if _, err := s.store.exec(`UPDATE workloads SET state=?, last_activity_at=?, updated_at=? WHERE id=?`, state, fmtT(now), fmtT(now), w.ID); err != nil {
 		return nil, err
 	}
-	w.State, w.UpdatedAt = state, now
+	w.State, w.UpdatedAt, w.LastActivityAt = state, now, now
 	s.audit(a.ID, a.ID, action, w.Kind+" "+w.Name)
 	return w, nil
 }
@@ -972,6 +1157,15 @@ func (s *Service) LedgerEntries(accountID string, limit int) ([]LedgerEntry, err
 // original entry without double-applying. Spends that would take the
 // balance negative are rejected.
 func (s *Service) LedgerPost(accountID, actorID, currency string, amount int64, reason, idemKey string) (*LedgerEntry, bool, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.ledgerPostLocked(accountID, actorID, currency, amount, reason, idemKey)
+}
+
+// ledgerPostLocked is LedgerPost for callers already holding writeMu
+// (Phase 5: the Runtime top-up must spend tokens and credit Runtime
+// atomically under the same lock).
+func (s *Service) ledgerPostLocked(accountID, actorID, currency string, amount int64, reason, idemKey string) (*LedgerEntry, bool, error) {
 	if !validCurrencies[currency] {
 		return nil, false, fmt.Errorf("%w: unknown currency", ErrValidation)
 	}
@@ -984,8 +1178,6 @@ func (s *Service) LedgerPost(accountID, actorID, currency string, amount int64, 
 	if len(reason) > 200 {
 		return nil, false, fmt.Errorf("%w: reason too long", ErrValidation)
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	// Idempotent replay?
 	var existing LedgerEntry
 	var ca string

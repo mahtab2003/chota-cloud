@@ -24,13 +24,22 @@ const (
 )
 
 type Account struct {
-	ID              string    `json:"id"`
-	Username        string    `json:"username"`
-	Role            string    `json:"role"` // user | admin
-	DiscordUsername string    `json:"discord_username,omitempty"`
-	DiscordLinked   bool      `json:"discord_linked"`
-	CreatedAt       time.Time `json:"created_at"`
-	passwordHash    string
+	ID              string `json:"id"`
+	Username        string `json:"username"`
+	Role            string `json:"role"` // user | admin
+	DiscordUsername string `json:"discord_username,omitempty"`
+	DiscordLinked   bool   `json:"discord_linked"`
+	// Phase 5: membership tier (free | plus | premium). The full
+	// membership ladder is the economy phase; Phase 5 only wires the
+	// tier into queue priority and the Runtime token rate.
+	Tier      string    `json:"tier"`
+	CreatedAt time.Time `json:"created_at"`
+
+	passwordHash string
+	// Runtime clock state (Phase 5), materialised by settlement.
+	runtimeSeconds  int64
+	runtimeUpdated  time.Time
+	runtimeLapsedAt time.Time
 }
 
 type Workload struct {
@@ -60,13 +69,45 @@ type Workload struct {
 	// passed to the driver at create time and NEVER persisted or
 	// serialised. VMTemplateVMID / VMTemplateDiskMB are transient
 	// driver inputs resolved from the VM template catalogue.
-	CIUser           string    `json:"ci_user,omitempty"`
-	SSHKeys          string    `json:"ssh_keys,omitempty"`
-	CIPassword       string    `json:"-"`
-	VMTemplateVMID   int       `json:"-"`
-	VMTemplateDiskMB int       `json:"-"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	CIUser           string `json:"ci_user,omitempty"`
+	SSHKeys          string `json:"ssh_keys,omitempty"`
+	CIPassword       string `json:"-"`
+	VMTemplateVMID   int    `json:"-"`
+	VMTemplateDiskMB int    `json:"-"`
+	// Phase 5: lifecycle automation state.
+	// LastActivityAt drives limbo (game workloads). QueuedAt /
+	// QueuePriority drive the start queue. LimboSince / HibernatedAt
+	// anchor the parked -> hibernated -> deleted countdowns.
+	// RuntimeHold marks a VPS-kind workload stopped by a Runtime lapse.
+	LastActivityAt time.Time  `json:"last_activity_at"`
+	QueuedAt       *time.Time `json:"queued_at,omitempty"`
+	QueuePriority  int        `json:"queue_priority"`
+	LimboSince     *time.Time `json:"limbo_since,omitempty"`
+	HibernatedAt   *time.Time `json:"hibernated_at,omitempty"`
+	RuntimeHold    bool       `json:"runtime_hold,omitempty"`
+	wasRunning     bool
+	// Computed read-model fields (set on List/Get, never persisted):
+	// queue position in the fairness order, idle age, and the next
+	// limbo transition deadlines for the parked/hibernated states.
+	QueuePosition int        `json:"queue_position,omitempty"`
+	IdleSeconds   int64      `json:"idle_seconds,omitempty"`
+	HibernatesAt  *time.Time `json:"hibernates_at,omitempty"`
+	DeletesAt     *time.Time `json:"deletes_at,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+// Backup is one user backup of a game/app workload (Phase 5). The
+// archive itself lives behind the driver (agent data dir / mock
+// record); ArchiveRef is the driver-side handle, SizeBytes its size.
+type Backup struct {
+	ID         string    `json:"id"`
+	AccountID  string    `json:"-"`
+	WorkloadID string    `json:"workload_id"`
+	Name       string    `json:"name"`
+	ArchiveRef string    `json:"archive_ref"`
+	SizeBytes  int64     `json:"size_bytes"`
+	CreatedAt  time.Time `json:"created_at"`
 }
 
 // Cost returns the pool reservation for this workload (VM = 2x, DECIDED).
@@ -255,6 +296,9 @@ func (s *Store) migrate() error {
 		`CREATE TABLE IF NOT EXISTS accounts(
 			id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL,
 			role TEXT NOT NULL DEFAULT 'user', discord_username TEXT NOT NULL DEFAULT '',
+			tier TEXT NOT NULL DEFAULT 'free',
+			runtime_seconds INTEGER NOT NULL DEFAULT 259200,
+			runtime_updated_at TEXT NOT NULL DEFAULT '', runtime_lapsed_at TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS sessions(
 			token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL)`,
@@ -266,7 +310,15 @@ func (s *Store) migrate() error {
 			template_id TEXT NOT NULL DEFAULT '', image TEXT NOT NULL DEFAULT '',
 			ports TEXT NOT NULL DEFAULT '', env TEXT NOT NULL DEFAULT '',
 			ci_user TEXT NOT NULL DEFAULT '', ssh_keys TEXT NOT NULL DEFAULT '',
+			last_activity_at TEXT NOT NULL DEFAULT '', queued_at TEXT NOT NULL DEFAULT '',
+			queue_priority INTEGER NOT NULL DEFAULT 0,
+			limbo_since TEXT NOT NULL DEFAULT '', hibernated_at TEXT NOT NULL DEFAULT '',
+			runtime_hold INTEGER NOT NULL DEFAULT 0, was_running INTEGER NOT NULL DEFAULT 0,
 			created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS backups(
+			id TEXT PRIMARY KEY, account_id TEXT NOT NULL, workload_id TEXT NOT NULL,
+			name TEXT NOT NULL, archive_ref TEXT NOT NULL DEFAULT '',
+			size_bytes INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS ledger_entries(
 			id ` + autoID + `, account_id TEXT NOT NULL, currency TEXT NOT NULL,
 			amount INTEGER NOT NULL, reason TEXT NOT NULL, idempotency_key TEXT NOT NULL,
@@ -310,6 +362,18 @@ func (s *Store) migrate() error {
 		// Phase 4 column additions (cloud-init identity for VMs).
 		`ALTER TABLE workloads ADD COLUMN ci_user TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE workloads ADD COLUMN ssh_keys TEXT NOT NULL DEFAULT ''`,
+		// Phase 5 column additions (queue, limbo, runtime).
+		`ALTER TABLE accounts ADD COLUMN tier TEXT NOT NULL DEFAULT 'free'`,
+		`ALTER TABLE accounts ADD COLUMN runtime_seconds INTEGER NOT NULL DEFAULT 259200`,
+		`ALTER TABLE accounts ADD COLUMN runtime_updated_at TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE accounts ADD COLUMN runtime_lapsed_at TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE workloads ADD COLUMN last_activity_at TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE workloads ADD COLUMN queued_at TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE workloads ADD COLUMN queue_priority INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE workloads ADD COLUMN limbo_since TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE workloads ADD COLUMN hibernated_at TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE workloads ADD COLUMN runtime_hold INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE workloads ADD COLUMN was_running INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := s.db.Exec(q); err != nil && !strings.Contains(err.Error(), "duplicate column") && !strings.Contains(err.Error(), "already exists") {
 			return fmt.Errorf("migrate alter: %w", err)

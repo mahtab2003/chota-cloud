@@ -41,6 +41,25 @@ type LogsResponse struct {
 	Logs string `json:"logs"`
 }
 
+// BackupCreateRequest asks the agent to archive a workload's data
+// directory (Phase 5). Name is the user-chosen backup name.
+type BackupCreateRequest struct {
+	Name string `json:"name"`
+}
+
+// BackupResponse returns the archive handle + size. ArchiveRef is a
+// plain file name inside the agent's backup store for that workload.
+type BackupResponse struct {
+	ArchiveRef string `json:"archive_ref"`
+	SizeBytes  int64  `json:"size_bytes"`
+}
+
+// BackupRestoreRequest rolls the workload's data directory back to
+// the named archive.
+type BackupRestoreRequest struct {
+	ArchiveRef string `json:"archive_ref"`
+}
+
 // ErrorResponse is the agent's error shape; Message is surfaced to the
 // panel caller so node-side failures (e.g. an image pull failure)
 // propagate instead of being swallowed.

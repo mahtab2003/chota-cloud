@@ -143,6 +143,44 @@ func (d *AgentProvisioner) Delete(providerID string) error {
 	return err
 }
 
+// --- Phase 5: user backups (BackupDriver) ---
+// The agent archives the workload's data directory into a tar.gz in
+// its backup store; the panel keeps only the record + handle.
+
+func (d *AgentProvisioner) CreateBackup(providerID, name string) (string, int64, error) {
+	id, err := containerID(providerID)
+	if err != nil {
+		return "", 0, err
+	}
+	raw, err := d.do("POST", "/v1/workloads/"+id+"/backups", agentproto.BackupCreateRequest{Name: name})
+	if err != nil {
+		return "", 0, err
+	}
+	var resp agentproto.BackupResponse
+	if err := json.Unmarshal(raw, &resp); err != nil || resp.ArchiveRef == "" {
+		return "", 0, fmt.Errorf("agent backup: bad response")
+	}
+	return resp.ArchiveRef, resp.SizeBytes, nil
+}
+
+func (d *AgentProvisioner) RestoreBackup(providerID, archiveRef string) error {
+	id, err := containerID(providerID)
+	if err != nil {
+		return err
+	}
+	_, err = d.do("POST", "/v1/workloads/"+id+"/backups/restore", agentproto.BackupRestoreRequest{ArchiveRef: archiveRef})
+	return err
+}
+
+func (d *AgentProvisioner) DeleteBackup(providerID, archiveRef string) error {
+	id, err := containerID(providerID)
+	if err != nil {
+		return err
+	}
+	_, err = d.do("DELETE", "/v1/workloads/"+id+"/backups/"+archiveRef, nil)
+	return err
+}
+
 // Logs returns the container's log tail (implements LogTailer).
 func (d *AgentProvisioner) Logs(providerID string, tail int) (string, error) {
 	id, err := containerID(providerID)

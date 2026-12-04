@@ -32,10 +32,15 @@ type MockProvisioner struct {
 	calls     []string
 	seq       int
 	FailNext  bool // test hook: make the next Create fail
+	// Phase 5: fake backup archives (providerID -> ref -> contents).
+	// The "archive" is a recorded snapshot marker, NOT a real tar —
+	// labelled fake wherever it surfaces.
+	backups   map[string]map[string]string
+	backupSeq int
 }
 
 func NewMockProvisioner() *MockProvisioner {
-	return &MockProvisioner{instances: map[string]string{}}
+	return &MockProvisioner{instances: map[string]string{}, backups: map[string]map[string]string{}}
 }
 
 func (m *MockProvisioner) Create(w *Workload) (string, error) {
@@ -103,6 +108,55 @@ func (m *MockProvisioner) Logs(providerID string, tail int) (string, error) {
 		lines = lines[len(lines)-tail:]
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+// --- Phase 5: fake backups (BackupDriver) ---
+// The mock records an archive handle per backup; Restore/Delete just
+// verify the handle exists and log the call. No real data moves —
+// the real archive path is the Docker agent's tar endpoint.
+
+func (m *MockProvisioner) CreateBackup(providerID, name string) (string, int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.instances[providerID]; !ok {
+		return "", 0, fmt.Errorf("mock provisioner: unknown instance %s", providerID)
+	}
+	m.backupSeq++
+	ref := fmt.Sprintf("mock-archive-%d", m.backupSeq)
+	if m.backups[providerID] == nil {
+		m.backups[providerID] = map[string]string{}
+	}
+	m.backups[providerID][ref] = name
+	m.calls = append(m.calls, "backup:"+providerID+":"+ref)
+	return ref, int64(len(name) + 42), nil // deterministic fake size
+}
+
+func (m *MockProvisioner) RestoreBackup(providerID, archiveRef string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.backups[providerID][archiveRef]; !ok {
+		return fmt.Errorf("mock provisioner: unknown archive %s", archiveRef)
+	}
+	m.calls = append(m.calls, "restore:"+providerID+":"+archiveRef)
+	return nil
+}
+
+func (m *MockProvisioner) DeleteBackup(providerID, archiveRef string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.backups[providerID][archiveRef]; !ok {
+		return fmt.Errorf("mock provisioner: unknown archive %s", archiveRef)
+	}
+	delete(m.backups[providerID], archiveRef)
+	m.calls = append(m.calls, "delete-backup:"+providerID+":"+archiveRef)
+	return nil
+}
+
+// BackupCount reports how many fake archives an instance holds (tests).
+func (m *MockProvisioner) BackupCount(providerID string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.backups[providerID])
 }
 
 // Calls returns a copy of the recorded driver call log (tests).

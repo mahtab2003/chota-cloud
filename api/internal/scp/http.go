@@ -50,6 +50,16 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/admin/nodes", s.admin(s.handleAdminRegisterNode))
 	s.mux.HandleFunc("GET /api/admin/nodes", s.admin(s.handleAdminListNodes))
 	s.mux.HandleFunc("POST /api/nodes/{id}/heartbeat", s.handleNodeHeartbeat)
+	// Phase 5: queue, limbo activity, backups, Runtime clock.
+	s.mux.HandleFunc("GET /api/queue", s.auth(s.handleQueue))
+	s.mux.HandleFunc("POST /api/workloads/{id}/activity", s.auth(s.handleWorkloadActivity))
+	s.mux.HandleFunc("GET /api/workloads/{id}/backups", s.auth(s.handleBackupList))
+	s.mux.HandleFunc("POST /api/workloads/{id}/backups", s.auth(s.handleBackupCreate))
+	s.mux.HandleFunc("POST /api/workloads/{id}/backups/{backupID}/restore", s.auth(s.handleBackupRestore))
+	s.mux.HandleFunc("DELETE /api/workloads/{id}/backups/{backupID}", s.auth(s.handleBackupDelete))
+	s.mux.HandleFunc("GET /api/runtime", s.auth(s.handleRuntime))
+	s.mux.HandleFunc("POST /api/runtime/topup", s.auth(s.handleRuntimeTopup))
+	s.mux.HandleFunc("POST /api/admin/accounts/{id}/tier", s.admin(s.handleAdminSetTier))
 }
 
 type handlerFunc func(w http.ResponseWriter, r *http.Request, a *Account)
@@ -93,7 +103,7 @@ func writeErr(w http.ResponseWriter, err error) {
 		code = 403
 	case errors.Is(err, ErrNotFound):
 		code = 404
-	case errors.Is(err, ErrOverAllocation), errors.Is(err, ErrInsufficientFunds), errors.Is(err, ErrDuplicateUsername):
+	case errors.Is(err, ErrOverAllocation), errors.Is(err, ErrInsufficientFunds), errors.Is(err, ErrDuplicateUsername), errors.Is(err, ErrRuntimeExhausted):
 		code = 409
 	}
 	writeJSON(w, code, map[string]string{"error": err.Error()})
@@ -185,7 +195,10 @@ func (s *Server) handlePool(w http.ResponseWriter, r *http.Request, a *Account) 
 		return
 	}
 	sus, _ := s.svc.ActiveSuspension(a.ID)
-	writeJSON(w, 200, map[string]any{"pool": p, "suspension": sus})
+	// Phase 5: the Runtime clock rides along so the sidebar meter
+	// costs no extra request.
+	rt, _ := s.svc.RuntimeStatus(a.ID)
+	writeJSON(w, 200, map[string]any{"pool": p, "suspension": sus, "runtime": rt})
 }
 
 type workloadBody struct {
@@ -463,6 +476,114 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, n)
+}
+
+// ---------- Phase 5 handlers: queue / activity / backups / runtime ----------
+
+func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request, a *Account) {
+	q, err := s.svc.QueueFor(a.ID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if q == nil {
+		q = []Workload{}
+	}
+	writeJSON(w, 200, map[string]any{"queue": q})
+}
+
+func (s *Server) handleWorkloadActivity(w http.ResponseWriter, r *http.Request, a *Account) {
+	wl, err := s.svc.TouchActivity(a, r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, wl)
+}
+
+func (s *Server) handleBackupList(w http.ResponseWriter, r *http.Request, a *Account) {
+	bks, slots, err := s.svc.ListBackups(a, r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"backups": bks, "slots": slots})
+}
+
+func (s *Server) handleBackupCreate(w http.ResponseWriter, r *http.Request, a *Account) {
+	var b struct {
+		Name string `json:"name"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	bk, err := s.svc.CreateBackup(a, r.PathValue("id"), b.Name)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 201, bk)
+}
+
+func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request, a *Account) {
+	bk, err := s.svc.RestoreBackup(a, r.PathValue("id"), r.PathValue("backupID"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, bk)
+}
+
+func (s *Server) handleBackupDelete(w http.ResponseWriter, r *http.Request, a *Account) {
+	if err := s.svc.DeleteBackup(a, r.PathValue("id"), r.PathValue("backupID")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleRuntime(w http.ResponseWriter, r *http.Request, a *Account) {
+	st, err := s.svc.RuntimeStatus(a.ID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, st)
+}
+
+func (s *Server) handleRuntimeTopup(w http.ResponseWriter, r *http.Request, a *Account) {
+	var b struct {
+		Tokens         int64  `json:"tokens"`
+		IdempotencyKey string `json:"idempotency_key"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	if err := s.svc.requireNotSuspended(a.ID); err != nil {
+		writeErr(w, err)
+		return
+	}
+	st, replay, err := s.svc.TopUpRuntime(a, b.Tokens, b.IdempotencyKey)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"runtime": st, "idempotent_replay": replay})
+}
+
+func (s *Server) handleAdminSetTier(w http.ResponseWriter, r *http.Request, a *Account) {
+	var b struct {
+		Tier string `json:"tier"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	target, err := s.svc.SetAccountTier(a.ID, r.PathValue("id"), b.Tier)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, target)
 }
 
 func (s *Server) handleAdminFlag(w http.ResponseWriter, r *http.Request, a *Account) {

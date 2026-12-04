@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 
@@ -18,6 +19,10 @@ import (
 type Server struct {
 	Secret string
 	Docker *DockerClient
+	// DataDir is the agent's local store: data/<container id>/ is a
+	// workload's data directory (Phase 5 backups tar it up). Set via
+	// SCP_AGENT_DATA_DIR in the binary; tests point it at a TempDir.
+	DataDir string
 
 	mu      sync.Mutex
 	tracked map[string]*trackedWorkload // container id -> spec
@@ -31,7 +36,11 @@ type trackedWorkload struct {
 }
 
 func NewServer(secret string, docker *DockerClient) *Server {
-	return &Server{Secret: secret, Docker: docker, tracked: map[string]*trackedWorkload{}}
+	dataDir := os.Getenv("SCP_AGENT_DATA_DIR")
+	if dataDir == "" {
+		dataDir = "./scp-agent-data"
+	}
+	return &Server{Secret: secret, Docker: docker, DataDir: dataDir, tracked: map[string]*trackedWorkload{}}
 }
 
 // Handler returns the agent's HTTP handler (secret-authenticated
@@ -50,6 +59,10 @@ func (s *Server) Handler() http.Handler {
 	}))
 	mux.HandleFunc("DELETE /v1/workloads/{id}", s.auth(s.handleDelete))
 	mux.HandleFunc("GET /v1/workloads/{id}/logs", s.auth(s.handleLogs))
+	// Phase 5: user backups of the workload's data directory.
+	mux.HandleFunc("POST /v1/workloads/{id}/backups", s.auth(s.handleBackupCreate))
+	mux.HandleFunc("POST /v1/workloads/{id}/backups/restore", s.auth(s.handleBackupRestore))
+	mux.HandleFunc("DELETE /v1/workloads/{id}/backups/{ref}", s.auth(s.handleBackupDelete))
 	return mux
 }
 
@@ -117,6 +130,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.tracked[id] = &trackedWorkload{WorkloadID: req.WorkloadID, Name: req.Name, CPUPercent: req.CPUPercent, RAMMB: req.RAMMB}
 	s.mu.Unlock()
+	s.initDataDir(id, req)
 	writeJSON(w, 201, agentproto.CreateResponse{ProviderID: "agent:" + id})
 }
 
@@ -138,6 +152,10 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	delete(s.tracked, id)
 	s.mu.Unlock()
+	// The data directory goes with the container; backup archives
+	// stay until the panel deletes them explicitly (it does, as part
+	// of workload deletion).
+	_ = os.RemoveAll(s.dataDir(id))
 	writeJSON(w, 200, map[string]string{"status": "deleted"})
 }
 

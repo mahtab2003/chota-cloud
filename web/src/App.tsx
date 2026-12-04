@@ -55,10 +55,10 @@ export default function App() {
     return () => clearInterval(t)
   }, [refresh])
 
+  const countdown = useCountdown(suspension?.ends_at ?? null)
+
   if (!booted) return <div className="auth-wrap">Loading…</div>
   if (!account) return <AuthScreen onAuth={refresh} />
-
-  const countdown = useCountdown(suspension?.ends_at ?? null)
 
   return (
     <div className="shell">

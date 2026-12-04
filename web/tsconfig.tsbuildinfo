@@ -1,1 +1,1 @@
-{"root":["./src/App.tsx","./src/api.ts","./src/main.tsx","./src/components/PoolMeters.test.tsx","./src/components/PoolMeters.tsx","./vite.config.ts"],"version":"5.9.3"}
+{"root":["./src/App.test.tsx","./src/App.tsx","./src/api.ts","./src/main.tsx","./src/components/PoolMeters.test.tsx","./src/components/PoolMeters.tsx","./vite.config.ts"],"version":"5.9.3"}

@@ -9,16 +9,20 @@ const base = process.argv[2] || 'http://localhost:18081'
 const out = process.argv[3] || '../../docs/qa'
 mkdirSync(out, { recursive: true })
 
-const browser = await chromium.launch()
+const exe = process.env.CHROME_EXE || `${process.env.HOME}/workspace/tools/chrome-headless-shell-linux64/chrome-headless-shell`
+const browser = await chromium.launch({ executablePath: exe, args: ['--no-sandbox'] })
 const widths = [1440, 768, 390]
 for (const w of widths) {
   const page = await browser.newPage({ viewport: { width: w, height: 900 } })
   await page.goto(base, { waitUntil: 'networkidle' })
   // Register through the real UI (fresh DB per run).
-  await page.fill('input[autocomplete="username"]', 'qauser')
+  await page.fill('input[autocomplete="username"]', `qa${w}x`)
   await page.fill('input[autocomplete="current-password"]', 'password-123')
   await page.click('button.btn-primary')
-  await page.waitForSelector('[data-testid="pool-meters"]', { timeout: 15000 })
+  // Dashboard content is visible at every width; the sidebar pool meters
+  // are (correctly) hidden under 640px where the bottom nav replaces them.
+  await page.waitForSelector('.stat-grid', { timeout: 15000 })
+  if (w > 639) await page.waitForSelector('[data-testid="pool-meters"]', { state: 'visible', timeout: 15000 })
   await page.screenshot({ path: `${out}/dashboard-${w}.png`, fullPage: true })
   // Workloads page.
   const navLabel = w <= 639 ? '.bottom-nav button:has-text("Workloads")' : '.nav-item:has-text("Workloads")'

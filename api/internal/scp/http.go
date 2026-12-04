@@ -79,6 +79,19 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/banners", s.auth(s.handleBanners))
 	s.mux.HandleFunc("POST /api/admin/accounts/{id}/offence", s.admin(s.handleAdminOffence))
 	s.mux.HandleFunc("POST /api/admin/accounts/{id}/review", s.admin(s.handleAdminReview))
+	// Phase 7: money — Funds top-up (+ signed provider webhook),
+	// paid dedicated workloads (paid flag on create, cancel route),
+	// paid VPS snapshots, admin refunds.
+	s.mux.HandleFunc("GET /api/money", s.auth(s.handleMoneyConfig))
+	s.mux.HandleFunc("GET /api/payments", s.auth(s.handlePayments))
+	s.mux.HandleFunc("POST /api/wallet/topup", s.auth(s.handleFundsTopup))
+	s.mux.HandleFunc("POST /api/providers/fake-pay/webhook", s.handleFundsTopupWebhook)
+	s.mux.HandleFunc("POST /api/admin/payments/{ref}/refund", s.admin(s.handleAdminRefund))
+	s.mux.HandleFunc("POST /api/workloads/{id}/cancel", s.auth(s.handleWorkloadCancel))
+	s.mux.HandleFunc("GET /api/workloads/{id}/snapshots", s.auth(s.handleSnapshotList))
+	s.mux.HandleFunc("POST /api/workloads/{id}/snapshots", s.auth(s.handleSnapshotCreate))
+	s.mux.HandleFunc("POST /api/workloads/{id}/snapshots/{snapID}/restore", s.auth(s.handleSnapshotRestore))
+	s.mux.HandleFunc("DELETE /api/workloads/{id}/snapshots/{snapID}", s.auth(s.handleSnapshotDelete))
 }
 
 type handlerFunc func(w http.ResponseWriter, r *http.Request, a *Account)
@@ -122,7 +135,7 @@ func writeErr(w http.ResponseWriter, err error) {
 		code = 403
 	case errors.Is(err, ErrNotFound):
 		code = 404
-	case errors.Is(err, ErrOverAllocation), errors.Is(err, ErrInsufficientFunds), errors.Is(err, ErrDuplicateUsername), errors.Is(err, ErrRuntimeExhausted), errors.Is(err, ErrAlreadyClaimed), errors.Is(err, ErrClaimCap), errors.Is(err, ErrStoreCap):
+	case errors.Is(err, ErrOverAllocation), errors.Is(err, ErrInsufficientFunds), errors.Is(err, ErrDuplicateUsername), errors.Is(err, ErrRuntimeExhausted), errors.Is(err, ErrAlreadyClaimed), errors.Is(err, ErrClaimCap), errors.Is(err, ErrStoreCap), errors.Is(err, ErrRefundBlocked):
 		code = 409
 	case errors.Is(err, ErrClaimToken):
 		code = 400
@@ -241,6 +254,9 @@ type workloadBody struct {
 	CIUser     string `json:"ci_user,omitempty"`
 	CIPassword string `json:"ci_password,omitempty"`
 	SSHKeys    string `json:"ssh_keys,omitempty"`
+	// Phase 7: Paid creates a paid dedicated workload billed monthly
+	// from Funds (Plan v2 §12 rail 3) instead of the free pool.
+	Paid bool `json:"paid,omitempty"`
 }
 
 func (s *Server) handleWorkloadCreate(w http.ResponseWriter, r *http.Request, a *Account) {
@@ -252,6 +268,7 @@ func (s *Server) handleWorkloadCreate(w http.ResponseWriter, r *http.Request, a 
 		Name: b.Name, Kind: b.Kind, CPUPercent: b.CPUPercent, RAMMB: b.RAMMB, DiskMB: b.DiskMB,
 		DriverPref: b.Driver, TemplateID: b.TemplateID, Env: b.Env,
 		CIUser: b.CIUser, CIPassword: b.CIPassword, SSHKeys: b.SSHKeys,
+		Paid: b.Paid,
 	})
 	if err != nil {
 		writeErr(w, err)
@@ -875,6 +892,126 @@ func (s *Server) handleAdminReview(w http.ResponseWriter, r *http.Request, a *Ac
 		return
 	}
 	writeJSON(w, 200, fresh)
+}
+
+// ---------- Phase 7 handlers: money ----------
+
+func (s *Server) handleMoneyConfig(w http.ResponseWriter, r *http.Request, a *Account) {
+	writeJSON(w, 200, s.svc.MoneyConfig())
+}
+
+func (s *Server) handlePayments(w http.ResponseWriter, r *http.Request, a *Account) {
+	payments, err := s.svc.PaymentsFor(a.ID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"payments": payments})
+}
+
+func (s *Server) handleFundsTopup(w http.ResponseWriter, r *http.Request, a *Account) {
+	var b struct {
+		AmountCents int64 `json:"amount_cents"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	p, err := s.svc.StartFundsTopup(a, b.AmountCents)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{
+		"payment": p,
+		"warning": "FAKE provider — no real payment is taken; Funds are credited only when the provider's signed webhook confirms. The real Stripe integration waits on the owner's account.",
+	})
+}
+
+// handleFundsTopupWebhook is the FAKE payment provider's top-up
+// webhook: HMAC-signed, idempotent, no session. The payload string
+// is the exact bytes that were signed ({"payment_id":...,"status":...}).
+func (s *Server) handleFundsTopupWebhook(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Ref       string `json:"ref"`
+		Payload   string `json:"payload"`
+		Signature string `json:"signature"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	p, replay, err := s.svc.CompleteFundsTopup(b.Ref, []byte(b.Payload), b.Signature)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"payment": p, "idempotent_replay": replay})
+}
+
+// handleAdminRefund reverses a completed top-up (support action).
+// A blocked refund (the Funds were already spent) is a 409 whose
+// body carries the recorded block reason.
+func (s *Server) handleAdminRefund(w http.ResponseWriter, r *http.Request, a *Account) {
+	p, err := s.svc.RefundFundsTopup(a.ID, r.PathValue("ref"))
+	if err != nil {
+		if errors.Is(err, ErrRefundBlocked) && p != nil {
+			writeJSON(w, 409, map[string]any{"error": err.Error(), "payment": p})
+			return
+		}
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"payment": p})
+}
+
+func (s *Server) handleWorkloadCancel(w http.ResponseWriter, r *http.Request, a *Account) {
+	wl, err := s.svc.CancelPaidWorkload(a, r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, wl)
+}
+
+func (s *Server) handleSnapshotList(w http.ResponseWriter, r *http.Request, a *Account) {
+	snaps, err := s.svc.ListSnapshots(a, r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"snapshots": snaps, "price_cents_per_month": s.svc.SnapshotPriceCents})
+}
+
+func (s *Server) handleSnapshotCreate(w http.ResponseWriter, r *http.Request, a *Account) {
+	var b struct {
+		Name           string `json:"name"`
+		IdempotencyKey string `json:"idempotency_key"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	sn, replay, err := s.svc.CreateSnapshot(a, r.PathValue("id"), b.Name, b.IdempotencyKey)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"snapshot": sn, "idempotent_replay": replay})
+}
+
+func (s *Server) handleSnapshotRestore(w http.ResponseWriter, r *http.Request, a *Account) {
+	sn, err := s.svc.RestoreSnapshot(a, r.PathValue("id"), r.PathValue("snapID"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, sn)
+}
+
+func (s *Server) handleSnapshotDelete(w http.ResponseWriter, r *http.Request, a *Account) {
+	if err := s.svc.DeleteSnapshot(a, r.PathValue("id"), r.PathValue("snapID")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]string{"status": "deleted"})
 }
 
 func (s *Server) handleAdminFlag(w http.ResponseWriter, r *http.Request, a *Account) {

@@ -97,6 +97,20 @@ type Workload struct {
 	HibernatedAt   *time.Time `json:"hibernated_at,omitempty"`
 	RuntimeHold    bool       `json:"runtime_hold,omitempty"`
 	wasRunning     bool
+	// Phase 7: paid dedicated workloads (Plan v2 §12 rail 3). A paid
+	// workload is billed monthly from Funds instead of the free pool:
+	// Paid marks it, PriceCents is the monthly price in EUR cents,
+	// BillingState is "active" | "past_due" | "cancelled",
+	// NextChargeAt is the next renewal (or, when cancelled, the end
+	// of the paid period), PastDueSince anchors the 3-day
+	// suspend-then-delete path. Paid workloads consume NO pool, burn
+	// NO Runtime, are never queued, limbo-parked, allowance-cut or
+	// enforcement-suspended (Plan v2 §10/§12).
+	Paid         bool       `json:"paid,omitempty"`
+	PriceCents   int64      `json:"price_cents,omitempty"`
+	BillingState string     `json:"billing_state,omitempty"`
+	NextChargeAt *time.Time `json:"next_charge_at,omitempty"`
+	PastDueSince *time.Time `json:"past_due_since,omitempty"`
 	// Computed read-model fields (set on List/Get, never persisted):
 	// queue position in the fairness order, idle age, and the next
 	// limbo transition deadlines for the parked/hibernated states.
@@ -122,12 +136,57 @@ type Backup struct {
 }
 
 // Cost returns the pool reservation for this workload (VM = 2x, DECIDED).
+// Phase 7: a PAID workload reserves nothing from the free pool — it is
+// billed in Funds instead (Plan v2 §12 rail 3).
 func (w *Workload) Cost() (cpu, ram, disk int) {
+	if w.Paid {
+		return 0, 0, 0
+	}
 	m := 1
 	if w.Kind == "vm" {
 		m = VMCostMultiplier
 	}
 	return w.CPUPercent * m, w.RAMMB * m, w.DiskMB * m
+}
+
+// Payment is one provider checkout for real-money Funds credit
+// (Phase 7). The row exists BEFORE the provider confirms — the same
+// "a claim exists as a row before it can pay" rule as Plan v2 §14 —
+// and only a signed "paid" callback moves it to state "paid" and
+// credits the Funds ledger (exactly once; see money.go).
+// State: pending | paid | failed | cancelled | refunded.
+// RefundBlockedReason records why a refund was refused (the Funds
+// were already spent) so the block is visible to admins and support
+// instead of a silent failure.
+type Payment struct {
+	ID                  string     `json:"id"`
+	AccountID           string     `json:"-"`
+	Provider            string     `json:"provider"`
+	ProviderRef         string     `json:"provider_ref"`
+	ProviderPaymentID   string     `json:"provider_payment_id,omitempty"`
+	Kind                string     `json:"kind"` // topup
+	AmountCents         int64      `json:"amount_cents"`
+	State               string     `json:"state"`
+	RefundBlockedReason string     `json:"refund_blocked_reason,omitempty"`
+	CreatedAt           time.Time  `json:"created_at"`
+	PaidAt              *time.Time `json:"paid_at,omitempty"`
+	RefundedAt          *time.Time `json:"refunded_at,omitempty"`
+}
+
+// Snapshot is one paid VPS snapshot (Phase 7; Plan v2 §4 paid
+// add-on). The snapshot itself lives on the node behind the driver
+// (ProviderRef is the driver-side handle — the Proxmox snapshot
+// name); this row carries the billing: PriceCents per 30-day month,
+// NextChargeAt the next renewal.
+type Snapshot struct {
+	ID           string     `json:"id"`
+	AccountID    string     `json:"-"`
+	WorkloadID   string     `json:"workload_id"`
+	Name         string     `json:"name"`
+	ProviderRef  string     `json:"provider_ref"`
+	PriceCents   int64      `json:"price_cents"`
+	NextChargeAt *time.Time `json:"next_charge_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
 }
 
 type LedgerEntry struct {
@@ -332,6 +391,9 @@ func (s *Store) migrate() error {
 			queue_priority INTEGER NOT NULL DEFAULT 0,
 			limbo_since TEXT NOT NULL DEFAULT '', hibernated_at TEXT NOT NULL DEFAULT '',
 			runtime_hold INTEGER NOT NULL DEFAULT 0, was_running INTEGER NOT NULL DEFAULT 0,
+			paid INTEGER NOT NULL DEFAULT 0, price_cents INTEGER NOT NULL DEFAULT 0,
+			billing_state TEXT NOT NULL DEFAULT '', next_charge_at TEXT NOT NULL DEFAULT '',
+			past_due_since TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS backups(
 			id TEXT PRIMARY KEY, account_id TEXT NOT NULL, workload_id TEXT NOT NULL,
@@ -377,6 +439,20 @@ func (s *Store) migrate() error {
 			id TEXT PRIMARY KEY, inviter_id TEXT NOT NULL, invited_id TEXT NOT NULL,
 			state TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL,
 			paid_at TEXT NOT NULL DEFAULT '')`,
+		// Phase 7 tables: provider payments (Funds top-ups) + paid
+		// VPS snapshots.
+		`CREATE TABLE IF NOT EXISTS payments(
+			id TEXT PRIMARY KEY, account_id TEXT NOT NULL, provider TEXT NOT NULL DEFAULT '',
+			provider_ref TEXT NOT NULL DEFAULT '', provider_payment_id TEXT NOT NULL DEFAULT '',
+			kind TEXT NOT NULL DEFAULT 'topup', amount_cents INTEGER NOT NULL DEFAULT 0,
+			state TEXT NOT NULL DEFAULT 'pending', refund_blocked_reason TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL, paid_at TEXT NOT NULL DEFAULT '',
+			refunded_at TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE IF NOT EXISTS snapshots(
+			id TEXT PRIMARY KEY, account_id TEXT NOT NULL, workload_id TEXT NOT NULL,
+			name TEXT NOT NULL, provider_ref TEXT NOT NULL DEFAULT '',
+			price_cents INTEGER NOT NULL DEFAULT 0, next_charge_at TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
@@ -418,6 +494,12 @@ func (s *Store) migrate() error {
 		`ALTER TABLE accounts ADD COLUMN review_state TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE accounts ADD COLUMN alt_signal TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE suspensions ADD COLUMN level INTEGER NOT NULL DEFAULT 1`,
+		// Phase 7 column additions (paid dedicated workloads).
+		`ALTER TABLE workloads ADD COLUMN paid INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE workloads ADD COLUMN price_cents INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE workloads ADD COLUMN billing_state TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE workloads ADD COLUMN next_charge_at TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE workloads ADD COLUMN past_due_since TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := s.db.Exec(q); err != nil && !strings.Contains(err.Error(), "duplicate column") && !strings.Contains(err.Error(), "already exists") {
 			return fmt.Errorf("migrate alter: %w", err)

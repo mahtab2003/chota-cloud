@@ -38,8 +38,10 @@ type RuntimeStatus struct {
 }
 
 func (s *Service) vpsWorkloads(accountID string) ([]Workload, error) {
+	// Phase 7: paid VPS workloads are excluded — they burn no
+	// Runtime (Plan v2 §12 rail 3) and are never lapse-held.
 	rows, err := s.store.query(
-		`SELECT `+workloadCols+` FROM workloads WHERE account_id=? AND kind IN ('container','vm') ORDER BY created_at`, accountID)
+		`SELECT `+workloadCols+` FROM workloads WHERE account_id=? AND kind IN ('container','vm') AND paid=0 ORDER BY created_at`, accountID)
 	if err != nil {
 		return nil, err
 	}

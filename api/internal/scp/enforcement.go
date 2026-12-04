@@ -46,8 +46,13 @@ func (s *Service) suspendLocked(actorID, accountID, reason string, level int, du
 		sus.ID, accountID, reason, level, fmtT(sus.StartedAt), fmtT(sus.EndsAt)); err != nil {
 		return nil, err
 	}
+	// Phase 7 (Plan v2 §7/§12): PAID workloads are not suspended —
+	// they are billed in Funds, not governed by the free tier's
+	// enforcement. The account-level suspension still applies (the
+	// user cannot log in and act); only the paid workloads keep
+	// running.
 	if _, err := s.store.exec(
-		`UPDATE workloads SET state='suspended', suspended_by=?, updated_at=? WHERE account_id=? AND state IN ('creating','running','stopped','queued','parked','hibernated')`,
+		`UPDATE workloads SET state='suspended', suspended_by=?, updated_at=? WHERE account_id=? AND paid=0 AND state IN ('creating','running','stopped','queued','parked','hibernated')`,
 		sus.ID, fmtT(now), accountID); err != nil {
 		return nil, err
 	}

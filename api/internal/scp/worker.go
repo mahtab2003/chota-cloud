@@ -38,6 +38,14 @@ type TickResult struct {
 	// Phase 6 passes.
 	MembershipsSettled int
 	InvitesPaid        int
+	// Phase 7 passes: paid-workload billing + snapshot renewals.
+	PaidRenewed        int
+	PaidResumed        int
+	PaidPastDue        int
+	PaidDeletedUnpaid  int
+	PaidCancelledEnded int
+	SnapshotsRenewed   int
+	SnapshotsDeleted   int
 }
 
 func (w *Worker) Tick() TickResult {
@@ -64,6 +72,20 @@ func (w *Worker) Tick() TickResult {
 	}
 	if n, err := w.svc.ProcessQueue(); err == nil {
 		res.QueueStarted = n
+	}
+	// Phase 7: money settlement runs last — renewals charge Funds,
+	// failures move paid workloads to past-due (and delete after the
+	// plan's 3 days), snapshot renewals charge or delete.
+	if pr, err := w.svc.PaidBillingTick(); err == nil {
+		res.PaidRenewed = pr.Renewed
+		res.PaidResumed = pr.Resumed
+		res.PaidPastDue = pr.PastDue
+		res.PaidDeletedUnpaid = pr.DeletedUnpaid
+		res.PaidCancelledEnded = pr.CancelledEnded
+	}
+	if sr, err := w.svc.SnapshotBillingTick(); err == nil {
+		res.SnapshotsRenewed = sr.Renewed
+		res.SnapshotsDeleted = sr.DeletedUnpaid
 	}
 	return res
 }

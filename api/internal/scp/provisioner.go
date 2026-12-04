@@ -37,10 +37,14 @@ type MockProvisioner struct {
 	// labelled fake wherever it surfaces.
 	backups   map[string]map[string]string
 	backupSeq int
+	// Phase 7: fake VPS snapshots (providerID -> ref -> name). Same
+	// honesty rule as backups: recorded handles, no real data.
+	snapshots   map[string]map[string]string
+	snapshotSeq int
 }
 
 func NewMockProvisioner() *MockProvisioner {
-	return &MockProvisioner{instances: map[string]string{}, backups: map[string]map[string]string{}}
+	return &MockProvisioner{instances: map[string]string{}, backups: map[string]map[string]string{}, snapshots: map[string]map[string]string{}}
 }
 
 func (m *MockProvisioner) Create(w *Workload) (string, error) {
@@ -86,6 +90,8 @@ func (m *MockProvisioner) Delete(providerID string) error {
 		return fmt.Errorf("mock provisioner: unknown instance %s", providerID)
 	}
 	delete(m.instances, providerID)
+	delete(m.backups, providerID)
+	delete(m.snapshots, providerID)
 	m.calls = append(m.calls, "delete:"+providerID)
 	return nil
 }
@@ -157,6 +163,54 @@ func (m *MockProvisioner) BackupCount(providerID string) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.backups[providerID])
+}
+
+// --- Phase 7: fake VPS snapshots (SnapshotDriver) ---
+// Recorded handles only — the real snapshot path is the Proxmox
+// driver's native snapshot endpoints.
+
+func (m *MockProvisioner) CreateSnapshot(providerID, name string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.instances[providerID]; !ok {
+		return "", fmt.Errorf("mock provisioner: unknown instance %s", providerID)
+	}
+	m.snapshotSeq++
+	ref := fmt.Sprintf("mock-snap-%d", m.snapshotSeq)
+	if m.snapshots[providerID] == nil {
+		m.snapshots[providerID] = map[string]string{}
+	}
+	m.snapshots[providerID][ref] = name
+	m.calls = append(m.calls, "snapshot:"+providerID+":"+ref)
+	return ref, nil
+}
+
+func (m *MockProvisioner) RestoreSnapshot(providerID, ref string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.snapshots[providerID][ref]; !ok {
+		return fmt.Errorf("mock provisioner: unknown snapshot %s", ref)
+	}
+	m.calls = append(m.calls, "snapshot-restore:"+providerID+":"+ref)
+	return nil
+}
+
+func (m *MockProvisioner) DeleteSnapshot(providerID, ref string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.snapshots[providerID][ref]; !ok {
+		return fmt.Errorf("mock provisioner: unknown snapshot %s", ref)
+	}
+	delete(m.snapshots[providerID], ref)
+	m.calls = append(m.calls, "snapshot-delete:"+providerID+":"+ref)
+	return nil
+}
+
+// SnapshotCount reports how many fake snapshots an instance holds (tests).
+func (m *MockProvisioner) SnapshotCount(providerID string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.snapshots[providerID])
 }
 
 // Calls returns a copy of the recorded driver call log (tests).

@@ -50,8 +50,10 @@ func (s *Service) TouchActivity(a *Account, id string) (*Workload, error) {
 // by kind ("parked", "hibernated", "deleted").
 func (s *Service) LimboTick() (map[string]int, error) {
 	counts := map[string]int{}
+	// Phase 7: paid game workloads are exempt from limbo (Plan v2
+	// §12 rail 3: dedicated capacity has no limbo).
 	rows, err := s.store.query(
-		`SELECT ` + workloadCols + ` FROM workloads WHERE kind='game' AND state IN ('running','stopped','parked','hibernated')`)
+		`SELECT ` + workloadCols + ` FROM workloads WHERE kind='game' AND paid=0 AND state IN ('running','stopped','parked','hibernated')`)
 	if err != nil {
 		return counts, err
 	}

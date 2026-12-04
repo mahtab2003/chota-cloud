@@ -49,6 +49,40 @@ func TierPriority(tier string) int {
 	}
 }
 
+// ---------- Phase 7 money configuration (Plan v2 §9/§10/§12/§15) ----------
+
+// Funds top-up packs in EUR cents (Plan v2 §9 + §12 rail 3, COPIED):
+// EUR 1 / 5 / 10, sold via the payment provider. The plan names no
+// custom-amount top-up, so the packs are the whole menu.
+var FundsTopupPacksEURCents = []int64{100, 500, 1000}
+
+// Paid dedicated workloads (Plan v2 §12 rail 3, COPIED): from
+// EUR 2/month — CPU EUR 1 per thread per month, memory EUR 1 per GB
+// per month, 100 GB storage included. Billed monthly from Funds;
+// unpaid at renewal the workload is suspended (stopped, past due)
+// and deleted 3 days later (Plan v2 §10, COPIED).
+const (
+	PaidMinMonthlyCents   = 200    // EUR 2/month floor (COPIED "from EUR 2/month")
+	PaidCPUCentsPerThread = 100    // EUR 1 per thread per month (COPIED)
+	PaidRAMCentsPerGB     = 100    // EUR 1 per GB per month (COPIED)
+	PaidStorageIncludedMB = 102400 // 100 GB storage included (COPIED)
+	PaidPeriodDays        = 30     // one billing month
+	PaidPastDueGraceDays  = 3      // "deleted 3 days later" (COPIED)
+	PaidPastDueGrace      = PaidPastDueGraceDays * 24 * time.Hour
+)
+
+// Paid VPS snapshots (Plan v2 §4): "Snapshot retention is a paid
+// add-on billed from Funds" (RECOMMENDED in the plan). The plan
+// publishes NO snapshot price and NO billing period, so both are
+// implementation choices, labelled RECOMMENDED: EUR 0.50 per
+// snapshot per 30-day month, charged at creation and renewed
+// monthly by the worker; a renewal that cannot be charged deletes
+// the snapshot (documented in money.go).
+const (
+	DefaultSnapshotPriceCents = 50
+	SnapshotPeriodDays        = 30
+)
+
 // runtimeDayMultiplier: how many days of Runtime one Token buys at
 // this tier (Plan v2 §9: 1 day free, 2 days with Plus or above).
 func runtimeDayMultiplier(tier string) int64 {

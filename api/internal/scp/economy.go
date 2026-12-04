@@ -362,8 +362,13 @@ func (s *Service) settlePoolLocked(accountID string) error {
 				break
 			}
 			// Largest workload still above its floor takes the cut.
+			// Phase 7: paid workloads are exempt (Plan v2 §4 COPIED)
+			// — they also contribute 0 to `used` via Cost().
 			var target *Workload
 			for i := range ws {
+				if ws[i].Paid {
+					continue
+				}
 				if d.get(&ws[i]) > d.floor && (target == nil || d.get(&ws[i]) > d.get(target)) {
 					target = &ws[i]
 				}
@@ -606,6 +611,10 @@ type PaymentProvider interface {
 	// CreateCheckout starts a checkout for a membership purchase and
 	// returns the provider reference the callback will carry.
 	CreateCheckout(accountID, tier string, amountEURCents int64) (ref string, err error)
+	// CreateTopupCheckout starts a checkout for a Funds top-up
+	// (Phase 7) and returns the provider reference the webhook will
+	// carry. Same provider, second checkout kind.
+	CreateTopupCheckout(accountID string, amountEURCents int64) (ref string, err error)
 	// VerifyCallback authenticates a completion callback payload.
 	VerifyCallback(ref string, payload []byte, signature string) bool
 }
@@ -626,6 +635,14 @@ func (f FakePaymentProvider) secret() string {
 func (f FakePaymentProvider) CreateCheckout(accountID, tier string, amountEURCents int64) (string, error) {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("fake-checkout|%s|%s|%d|%d", accountID, tier, amountEURCents, time.Now().UnixNano())))
 	return "fakechk_" + hex.EncodeToString(sum[:12]), nil
+}
+
+// CreateTopupCheckout is the Phase 7 Funds top-up checkout: same
+// fake provider, a distinct ref prefix so a top-up ref can never be
+// confused with a membership checkout ref.
+func (f FakePaymentProvider) CreateTopupCheckout(accountID string, amountEURCents int64) (string, error) {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("fake-topup|%s|%d|%d", accountID, amountEURCents, time.Now().UnixNano())))
+	return "faketopup_" + hex.EncodeToString(sum[:12]), nil
 }
 
 func (f FakePaymentProvider) Sign(ref string, payload []byte) string {

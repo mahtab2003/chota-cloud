@@ -79,6 +79,11 @@ type Service struct {
 	InviteRetention      time.Duration // invite retention hold before Credits pay out
 	Payments             PaymentProvider
 	Banners              []BannerSlot
+	// Phase 7 money configuration (Plan v2 §4/§9/§12; see config.go
+	// and money.go). SnapshotPriceCents is a plain value so tests and
+	// a future admin console can tune it; the plan publishes no
+	// snapshot price (RECOMMENDED default in config.go).
+	SnapshotPriceCents int64
 	// writeMu serialises pool + ledger mutations (the plan's per-account
 	// lock; a single platform-wide lock is the conservative Phase 1 form).
 	writeMu sync.Mutex
@@ -112,6 +117,8 @@ func NewService(store *Store, prov Provisioner, clock Clock) *Service {
 		InviteRetention:      DefaultInviteRetention,
 		Payments:             FakePaymentProvider{},
 		Banners:              DefaultBannerSlots(),
+		// Phase 7 defaults from Plan v2 (see config.go).
+		SnapshotPriceCents: DefaultSnapshotPriceCents,
 	}
 }
 
@@ -452,16 +459,18 @@ func (s *Service) PoolFor(a *Account) (*Pool, error) {
 	p.TotalRAMMB += sr
 	p.TotalDiskMB += sd
 	rows, err := s.store.query(
-		`SELECT kind, cpu_percent, ram_mb, disk_mb FROM workloads WHERE account_id=? AND state != 'deleted'`, a.ID)
+		`SELECT kind, cpu_percent, ram_mb, disk_mb, paid FROM workloads WHERE account_id=? AND state != 'deleted'`, a.ID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var w Workload
-		if err := rows.Scan(&w.Kind, &w.CPUPercent, &w.RAMMB, &w.DiskMB); err != nil {
+		var paid int
+		if err := rows.Scan(&w.Kind, &w.CPUPercent, &w.RAMMB, &w.DiskMB, &paid); err != nil {
 			return nil, err
 		}
+		w.Paid = paid != 0 // Phase 7: paid workloads reserve no pool (Cost() = 0)
 		c, r, d := w.Cost()
 		p.UsedCPU += c
 		p.UsedRAMMB += r
@@ -621,6 +630,11 @@ type CreateOpts struct {
 	CIUser     string
 	CIPassword string
 	SSHKeys    string
+	// Phase 7: Paid creates a paid dedicated workload billed monthly
+	// from Funds (Plan v2 §12 rail 3) instead of the free pool: no
+	// pool reservation, no Runtime burn, no start queue, no limbo.
+	// The first month is charged atomically with the create.
+	Paid bool
 }
 
 // Host port allocation range for template workloads (Phase 3). Ports
@@ -768,16 +782,21 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 	}
 	probe := &Workload{Kind: kind, CPUPercent: cpu, RAMMB: ram, DiskMB: disk}
 	c, r, d := probe.Cost()
-	switch {
-	case pool.UsedCPU+c > pool.TotalCPU:
-		s.onOverAlloc(a, "cpu")
-		return nil, &OverAllocError{Dimension: "cpu"}
-	case pool.UsedRAMMB+r > pool.TotalRAMMB:
-		s.onOverAlloc(a, "ram")
-		return nil, &OverAllocError{Dimension: "ram"}
-	case pool.UsedDiskMB+d > pool.TotalDiskMB:
-		s.onOverAlloc(a, "disk")
-		return nil, &OverAllocError{Dimension: "disk"}
+	// Phase 7: paid workloads are billed in Funds and reserve no
+	// pool, so the over-allocation check (and its probing counter)
+	// does not apply to them.
+	if !o.Paid {
+		switch {
+		case pool.UsedCPU+c > pool.TotalCPU:
+			s.onOverAlloc(a, "cpu")
+			return nil, &OverAllocError{Dimension: "cpu"}
+		case pool.UsedRAMMB+r > pool.TotalRAMMB:
+			s.onOverAlloc(a, "ram")
+			return nil, &OverAllocError{Dimension: "ram"}
+		case pool.UsedDiskMB+d > pool.TotalDiskMB:
+			s.onOverAlloc(a, "disk")
+			return nil, &OverAllocError{Dimension: "disk"}
+		}
 	}
 	// Driver selection. Containers -> Proxmox (Phase 2); game/app ->
 	// Docker agent nodes (Phase 3); everything else -> mock.
@@ -820,9 +839,22 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 		}
 	}
 
+	// Phase 7: a paid create is priced from the size (Plan v2 §12
+	// rail 3) BEFORE anything is charged or provisioned — the price
+	// function also enforces the 100 GB included-storage ceiling.
+	var paidPrice int64
+	if o.Paid {
+		p, err := PaidMonthlyPriceCents(cpu, ram, disk)
+		if err != nil {
+			return nil, err
+		}
+		paidPrice = p
+	}
+
 	// Phase 5 Runtime gate: VPS kinds (container/vm) may only be
 	// created while the account's Runtime balance is positive.
-	if kind == "container" || kind == "vm" {
+	// Phase 7: paid workloads burn no Runtime and skip the gate.
+	if !o.Paid && (kind == "container" || kind == "vm") {
 		// NB: writeMu is already held here (create path) — the Locked
 		// variants are the ones that do not re-take it.
 		if err := s.settleRuntimeLocked(a.ID); err != nil {
@@ -840,6 +872,16 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 	w := &Workload{ID: newID(), AccountID: a.ID, Name: name, Kind: kind, CPUPercent: cpu, RAMMB: ram, DiskMB: disk,
 		State: "creating", Driver: driverName, NodeID: wNodeID, CreatedAt: s.clock.Now(), UpdatedAt: s.clock.Now(),
 		LastActivityAt: s.clock.Now(), QueuePriority: TierPriority(a.Tier)}
+	if o.Paid {
+		// Phase 7: paid from the first moment — billing state active,
+		// first renewal one period out. Set BEFORE prov.Create so the
+		// row insert below persists the full billing state.
+		next := s.clock.Now().Add(PaidPeriodDays * 24 * time.Hour)
+		w.Paid = true
+		w.PriceCents = paidPrice
+		w.BillingState = "active"
+		w.NextChargeAt = &next
+	}
 	if tmpl != nil {
 		w.TemplateID = tmpl.ID
 		w.Image = tmpl.Image
@@ -865,14 +907,33 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 	// provisioning. The pool reservation is still taken (the row is
 	// persisted), the driver is only called when the queue worker
 	// releases the workload.
+	// Phase 7: paid workloads are dedicated capacity — never queued.
 	queued := false
-	if ok, cerr := s.capacityOK(w); cerr != nil {
-		return nil, cerr
-	} else if !ok {
-		queued = true
+	if !o.Paid {
+		if ok, cerr := s.capacityOK(w); cerr != nil {
+			return nil, cerr
+		} else if !ok {
+			queued = true
+		}
 	}
 	var pid string
+	paidCharged := false
 	if !queued {
+		if o.Paid {
+			// Phase 7 atomicity: charge the first month BEFORE the
+			// driver call, under the same write lock. Insufficient
+			// Funds rejects here — nothing charged, nothing created.
+			// A driver failure below refunds the charge with a
+			// compensating ledger entry, so charge + create is
+			// all-or-nothing from the user's point of view.
+			if _, _, err := s.ledgerPostLocked(a.ID, a.ID, "funds", -paidPrice,
+				fmt.Sprintf("paid workload %s (first month)", name), "paid-first-"+w.ID); err != nil {
+				s.audit(a.ID, a.ID, "workload.paid_create_rejected",
+					fmt.Sprintf("%s: price %d EUR cents, %v", name, paidPrice, err))
+				return nil, err
+			}
+			paidCharged = true
+		}
 		var err error
 		pid, err = prov.Create(w)
 		if err != nil {
@@ -880,6 +941,10 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 			// reservation (which is computed from persisted rows) is never
 			// taken — and neither is the port block, which is allocated
 			// from persisted rows the same way.
+			if paidCharged {
+				_, _, _ = s.ledgerPostLocked(a.ID, a.ID, "funds", paidPrice,
+					fmt.Sprintf("paid workload %s (create failed — first month refunded)", name), "paid-first-refund-"+w.ID)
+			}
 			s.audit(a.ID, a.ID, "workload.create_failed", name+": "+err.Error())
 			return nil, err
 		}
@@ -896,19 +961,31 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 	if w.QueuedAt != nil {
 		queuedAt = fmtT(*w.QueuedAt)
 	}
+	nextChargeAt := ""
+	if w.NextChargeAt != nil {
+		nextChargeAt = fmtT(*w.NextChargeAt)
+	}
 	_, err = s.store.exec(
-		`INSERT INTO workloads(id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, ci_user, ssh_keys, last_activity_at, queued_at, queue_priority, created_at, updated_at)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO workloads(id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, ci_user, ssh_keys, last_activity_at, queued_at, queue_priority, paid, price_cents, billing_state, next_charge_at, past_due_since, created_at, updated_at)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		w.ID, w.AccountID, w.Name, w.Kind, w.CPUPercent, w.RAMMB, w.DiskMB, w.State, w.ProviderID, w.Driver, w.NodeID,
-		w.TemplateID, w.Image, string(portsJSON), string(envJSON), w.CIUser, w.SSHKeys, fmtT(w.LastActivityAt), queuedAt, w.QueuePriority, fmtT(w.CreatedAt), fmtT(w.UpdatedAt))
+		w.TemplateID, w.Image, string(portsJSON), string(envJSON), w.CIUser, w.SSHKeys, fmtT(w.LastActivityAt), queuedAt, w.QueuePriority,
+		boolInt(w.Paid), w.PriceCents, w.BillingState, nextChargeAt, "", fmtT(w.CreatedAt), fmtT(w.UpdatedAt))
 	if err != nil {
 		if pid != "" {
 			_ = prov.Delete(pid)
+		}
+		if paidCharged {
+			_, _, _ = s.ledgerPostLocked(a.ID, a.ID, "funds", paidPrice,
+				fmt.Sprintf("paid workload %s (create failed — first month refunded)", name), "paid-first-refund-"+w.ID)
 		}
 		return nil, err
 	}
 	if queued {
 		s.audit(a.ID, a.ID, "workload.queued", fmt.Sprintf("%s %s queued at create: node/platform at capacity", kind, name))
+	} else if o.Paid {
+		s.audit(a.ID, a.ID, "workload.paid_create",
+			fmt.Sprintf("%s %s cpu=%d ram=%d disk=%d — paid dedicated, %d EUR cents/month, renews %s", kind, name, c, r, d, paidPrice, nextChargeAt))
 	} else {
 		s.audit(a.ID, a.ID, "workload.create", fmt.Sprintf("%s %s cpu=%d ram=%d disk=%d", kind, name, c, r, d))
 	}
@@ -977,14 +1054,24 @@ func (s *Service) GetWorkload(accountID, id string) (*Workload, error) {
 	return w, nil
 }
 
-const workloadCols = `id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, ci_user, ssh_keys, last_activity_at, queued_at, queue_priority, limbo_since, hibernated_at, runtime_hold, was_running, created_at, updated_at`
+const workloadCols = `id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, ci_user, ssh_keys, last_activity_at, queued_at, queue_priority, limbo_since, hibernated_at, runtime_hold, was_running, created_at, updated_at, paid, price_cents, billing_state, next_charge_at, past_due_since`
 
 func scanWorkload(r scanner) (*Workload, error) {
 	var w Workload
 	var ca, ua, portsJSON, envJSON, la, qa, ls, ha string
-	var rHold, wasRun int
-	if err := r.Scan(&w.ID, &w.AccountID, &w.Name, &w.Kind, &w.CPUPercent, &w.RAMMB, &w.DiskMB, &w.State, &w.ProviderID, &w.Driver, &w.NodeID, &w.TemplateID, &w.Image, &portsJSON, &envJSON, &w.CIUser, &w.SSHKeys, &la, &qa, &w.QueuePriority, &ls, &ha, &rHold, &wasRun, &ca, &ua); err != nil {
+	var rHold, wasRun, paid int
+	var nca, pds string
+	if err := r.Scan(&w.ID, &w.AccountID, &w.Name, &w.Kind, &w.CPUPercent, &w.RAMMB, &w.DiskMB, &w.State, &w.ProviderID, &w.Driver, &w.NodeID, &w.TemplateID, &w.Image, &portsJSON, &envJSON, &w.CIUser, &w.SSHKeys, &la, &qa, &w.QueuePriority, &ls, &ha, &rHold, &wasRun, &ca, &ua, &paid, &w.PriceCents, &w.BillingState, &nca, &pds); err != nil {
 		return nil, err
+	}
+	w.Paid = paid != 0
+	if nca != "" {
+		t := parseT(nca)
+		w.NextChargeAt = &t
+	}
+	if pds != "" {
+		t := parseT(pds)
+		w.PastDueSince = &t
 	}
 	if portsJSON != "" {
 		_ = json.Unmarshal([]byte(portsJSON), &w.Ports)
@@ -1053,7 +1140,8 @@ func (s *Service) StartWorkload(a *Account, id string) (*Workload, error) {
 		return nil, ErrRuntimeExhausted
 	}
 	// Phase 5 Runtime gate: VPS kinds cannot start on an empty clock.
-	if w.Kind == "container" || w.Kind == "vm" {
+	// Phase 7: paid workloads burn no Runtime and skip the gate.
+	if !w.Paid && (w.Kind == "container" || w.Kind == "vm") {
 		st, err := s.RuntimeStatus(a.ID) // settles the clock first
 		if err != nil {
 			return nil, err
@@ -1066,12 +1154,15 @@ func (s *Service) StartWorkload(a *Account, id string) (*Workload, error) {
 	// failing. The queue worker releases it when capacity frees. The
 	// check + start pair holds startMu so concurrent starts cannot
 	// both squeeze into the last slot.
+	// Phase 7: paid workloads are dedicated capacity — never queued.
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
-	if ok, err := s.capacityOK(w); err != nil {
-		return nil, err
-	} else if !ok {
-		return s.enqueueWorkload(a, w, "start requested at capacity")
+	if !w.Paid {
+		if ok, err := s.capacityOK(w); err != nil {
+			return nil, err
+		} else if !ok {
+			return s.enqueueWorkload(a, w, "start requested at capacity")
+		}
 	}
 	if err := s.startViaDriver(a, w); err != nil {
 		return nil, err
@@ -1163,6 +1254,9 @@ func (s *Service) DeleteWorkload(a *Account, id string) error {
 		}
 		_, _ = s.store.exec(`DELETE FROM backups WHERE workload_id=?`, w.ID)
 	}
+	// Phase 7: paid snapshots of a deleted workload go with it too
+	// (driver snapshots and billing rows alike — no orphan charges).
+	s.deleteSnapshotsForWorkload(w)
 	_, err = s.store.exec(`DELETE FROM workloads WHERE id=?`, w.ID)
 	if err != nil {
 		return err

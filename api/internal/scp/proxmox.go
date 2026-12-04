@@ -582,6 +582,122 @@ func (p *ProxmoxProvisioner) Status(providerID string) (string, error) {
 	}
 }
 
+// ---------- paid VPS snapshots (Phase 7; Plan v2 §4 add-on) ----------
+// Native Proxmox snapshots, for both LXC and QEMU guests:
+//   create:   POST   /nodes/{n}/{seg}/{id}/snapshot            (name, vmstate=0)
+//   rollback: POST   /nodes/{n}/{seg}/{id}/snapshot/{name}/rollback
+//   delete:   DELETE /nodes/{n}/{seg}/{id}/snapshot/{name}
+//   list:     GET    /nodes/{n}/{seg}/{id}/snapshot
+// Each returns a task UPID that is waited on like every other
+// mutating call. The snapshot name the service hands in is already
+// platform-generated ("scp-<hex>"); sanitizeSnapshotName keeps it
+// inside the alphabet Proxmox accepts regardless.
+
+// SnapshotInfo is one entry of a guest's snapshot list read-back.
+type SnapshotInfo struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	CreatedAt   int64  `json:"snaptime,omitempty"` // unix seconds, 0 for the "current" pseudo-entry
+}
+
+func sanitizeSnapshotName(name string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
+			return r
+		}
+		return '-'
+	}, name)
+}
+
+// CreateSnapshot takes a native snapshot of the guest and returns
+// the snapshot name as the provider ref. vmstate=0: the snapshot
+// holds the disk state only, not live RAM — the cheap, durable
+// kind, and the only kind LXC supports uniformly.
+func (p *ProxmoxProvisioner) CreateSnapshot(providerID, name string) (string, error) {
+	_, seg, vmid, err := parsePVEKind(providerID)
+	if err != nil {
+		return "", err
+	}
+	snap := sanitizeSnapshotName(name)
+	form := url.Values{"snapname": {snap}, "vmstate": {"0"},
+		"description": {"single-cloud-platform paid snapshot"}}
+	data, err := p.do("POST", fmt.Sprintf("/nodes/%s/%s/%d/snapshot", p.Node, seg, vmid), form)
+	if err != nil {
+		return "", err
+	}
+	var upid string
+	_ = json.Unmarshal(data, &upid)
+	if err := p.waitTask(upid); err != nil {
+		// Partial failure: try to drop the half-made snapshot so the
+		// node and the platform agree nothing was kept (and the
+		// service refunds the charge on this error path).
+		_, _ = p.do("DELETE", fmt.Sprintf("/nodes/%s/%s/%d/snapshot/%s", p.Node, seg, vmid, snap), nil)
+		return "", err
+	}
+	return snap, nil
+}
+
+// RestoreSnapshot rolls the guest back to a snapshot. Proxmox
+// refuses a rollback for a running guest; the service stops the
+// workload before calling this (and leaves it stopped).
+func (p *ProxmoxProvisioner) RestoreSnapshot(providerID, ref string) error {
+	_, seg, vmid, err := parsePVEKind(providerID)
+	if err != nil {
+		return err
+	}
+	data, err := p.do("POST", fmt.Sprintf("/nodes/%s/%s/%d/snapshot/%s/rollback", p.Node, seg, vmid, url.PathEscape(ref)), url.Values{})
+	if err != nil {
+		return err
+	}
+	var upid string
+	_ = json.Unmarshal(data, &upid)
+	return p.waitTask(upid)
+}
+
+// DeleteSnapshot removes one snapshot from the node.
+func (p *ProxmoxProvisioner) DeleteSnapshot(providerID, ref string) error {
+	_, seg, vmid, err := parsePVEKind(providerID)
+	if err != nil {
+		return err
+	}
+	data, err := p.do("DELETE", fmt.Sprintf("/nodes/%s/%s/%d/snapshot/%s", p.Node, seg, vmid, url.PathEscape(ref)), nil)
+	if err != nil {
+		return err
+	}
+	var upid string
+	_ = json.Unmarshal(data, &upid)
+	return p.waitTask(upid)
+}
+
+// ListSnapshots reads the guest's snapshot list back from the node
+// (the API's "current" pseudo-entry is filtered out).
+func (p *ProxmoxProvisioner) ListSnapshots(providerID string) ([]SnapshotInfo, error) {
+	_, seg, vmid, err := parsePVEKind(providerID)
+	if err != nil {
+		return nil, err
+	}
+	data, err := p.do("GET", fmt.Sprintf("/nodes/%s/%s/%d/snapshot", p.Node, seg, vmid), nil)
+	if err != nil {
+		return nil, err
+	}
+	var raw []struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		SnapTime    int64  `json:"snaptime"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	out := []SnapshotInfo{}
+	for _, r := range raw {
+		if r.Name == "current" {
+			continue
+		}
+		out = append(out, SnapshotInfo{Name: r.Name, Description: r.Description, CreatedAt: r.SnapTime})
+	}
+	return out, nil
+}
+
 // LXConfig is the read-back of a container's live configuration.
 type LXConfig struct {
 	Hostname string `json:"hostname"`

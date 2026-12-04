@@ -33,6 +33,8 @@ type fakeProxmox struct {
 	// Phase 4 (QEMU) failure injection.
 	FailVMCreateTask bool // clone/create task finishes non-OK
 	FailResize       bool // resize endpoint returns HTTP 500
+	// Phase 7 failure injection.
+	FailSnapshot bool // snapshot create returns HTTP 500
 
 	// Expected credentials.
 	Token    string // full "user@realm!id=secret" for PVEAPIToken
@@ -46,6 +48,8 @@ type fakeCT struct {
 	Memory   int
 	RootFS   string
 	Status   string // running | stopped
+	// Phase 7: native snapshots (name -> snaptime).
+	Snapshots map[string]int64
 }
 
 // fakeVM is a QEMU guest in the fake node (Phase 4). Config holds the
@@ -58,6 +62,8 @@ type fakeVM struct {
 	Config   map[string]string
 	Status   string // running | stopped
 	Template bool
+	// Phase 7: native snapshots (name -> snaptime).
+	Snapshots map[string]int64
 }
 
 func newFakeProxmox(t interface{ Helper() }) *fakeProxmox {
@@ -400,7 +406,96 @@ func (f *fakeProxmox) handleAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		writeData(w, 200, f.newTask(exit))
 
+	// ---- native snapshots, both kinds (Phase 7) ----
+
+	case len(parts) == 5 && parts[0] == "nodes" && (parts[2] == "lxc" || parts[2] == "qemu") && parts[4] == "snapshot" && r.Method == http.MethodPost:
+		_ = r.ParseForm()
+		vmid, _ := strconv.Atoi(parts[3])
+		snaps := f.snapMap(parts[2], vmid, true)
+		if snaps == nil || f.FailSnapshot {
+			writeData(w, 500, nil)
+			return
+		}
+		snaps[r.FormValue("snapname")] = 1764806400 // fixed snaptime; tests assert presence, not the clock
+		writeData(w, 200, f.newTask("OK"))
+
+	case len(parts) == 5 && parts[0] == "nodes" && (parts[2] == "lxc" || parts[2] == "qemu") && parts[4] == "snapshot" && r.Method == http.MethodGet:
+		vmid, _ := strconv.Atoi(parts[3])
+		snaps := f.snapMap(parts[2], vmid, false)
+		if snaps == nil {
+			writeData(w, 500, nil)
+			return
+		}
+		out := []map[string]any{{"name": "current"}}
+		for name, ts := range snaps {
+			out = append(out, map[string]any{"name": name, "snaptime": ts, "description": "fake snapshot"})
+		}
+		writeData(w, 200, out)
+
+	case len(parts) == 7 && parts[0] == "nodes" && (parts[2] == "lxc" || parts[2] == "qemu") && parts[4] == "snapshot" && parts[6] == "rollback" && r.Method == http.MethodPost:
+		vmid, _ := strconv.Atoi(parts[3])
+		snaps := f.snapMap(parts[2], vmid, false)
+		if snaps == nil {
+			writeData(w, 500, nil)
+			return
+		}
+		if _, ok := snaps[parts[5]]; !ok {
+			writeData(w, 500, nil)
+			return
+		}
+		writeData(w, 200, f.newTask("OK"))
+
+	case len(parts) == 6 && parts[0] == "nodes" && (parts[2] == "lxc" || parts[2] == "qemu") && parts[4] == "snapshot" && r.Method == http.MethodDelete:
+		vmid, _ := strconv.Atoi(parts[3])
+		snaps := f.snapMap(parts[2], vmid, false)
+		if snaps == nil {
+			writeData(w, 500, nil)
+			return
+		}
+		if _, ok := snaps[parts[5]]; !ok {
+			writeData(w, 500, nil)
+			return
+		}
+		delete(snaps, parts[5])
+		writeData(w, 200, f.newTask("OK"))
+
 	default:
 		writeData(w, 404, nil)
 	}
+}
+
+// snapMap returns the snapshot map of a fake guest (nil when the
+// guest does not exist). create=true initialises the map on first
+// use. Caller holds f.mu (handleAPI does).
+func (f *fakeProxmox) snapMap(seg string, vmid int, create bool) map[string]int64 {
+	if seg == "lxc" {
+		ct, ok := f.cts[vmid]
+		if !ok {
+			return nil
+		}
+		if ct.Snapshots == nil && create {
+			ct.Snapshots = map[string]int64{}
+		}
+		return ct.Snapshots
+	}
+	vm, ok := f.vms[vmid]
+	if !ok {
+		return nil
+	}
+	if vm.Snapshots == nil && create {
+		vm.Snapshots = map[string]int64{}
+	}
+	return vm.Snapshots
+}
+
+// SnapshotNames lists a fake guest's snapshot names (tests).
+func (f *fakeProxmox) SnapshotNames(seg string, vmid int) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	snaps := f.snapMap(seg, vmid, false)
+	out := []string{}
+	for name := range snaps {
+		out = append(out, name)
+	}
+	return out
 }

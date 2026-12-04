@@ -213,12 +213,9 @@ export function Banners({ slot }: { slot: string }) {
     <>
       {slots.map((b) => (
         <div className="card banner-slot" key={b.slot} data-testid={`banner-${b.slot}`}>
-          <p className="sub" style={{ marginBottom: 4 }}>Sponsored · {b.provider}</p>
+          <p className="sub" style={{ marginBottom: 4 }}><span className="badge">{b.label}</span> · {b.provider}</p>
           <h3 style={{ marginTop: 0 }}>{b.headline}</h3>
           <p className="sub">{b.body}</p>
-          <div className="row-actions">
-            <a className="btn btn-sm" href={b.url}>{b.cta}</a>
-          </div>
         </div>
       ))}
     </>
@@ -675,7 +672,7 @@ function WalletPage({ runtime, refresh, go }: { runtime: RuntimeStatus | null; r
           <p className="sub">
             {membership.tier === 'free'
               ? 'Free tier. Plus costs 15 tokens / 30 days, Premium 30 tokens / 30 days — bought with tokens on the Membership page.'
-              : `${membership.days_left} day(s) left (renews ${membership.ends_at ? new Date(membership.ends_at).toLocaleDateString() : ''}), paid via ${membership.source}, auto-renew ${membership.auto_renew ? 'on' : 'off'}. At expiry the pool shrinks to the lower tier and oversized workloads are cut to fit.`}
+              : `${Math.max(0, Math.ceil(membership.days_left))} day(s) left (renews ${membership.ends_at ? new Date(membership.ends_at).toLocaleDateString() : ''}), paid via ${membership.source}, auto-renew ${membership.auto_renew ? 'on' : 'off'}. At expiry the pool shrinks to the lower tier and oversized workloads are cut to fit.`}
           </p>
           <div className="row-actions">
             <button className="btn" onClick={() => go('membership')}>Open Membership</button>
@@ -823,7 +820,7 @@ export function MembershipPage({ refresh }: { refresh: () => void }) {
         <p className="sub">
           {st.tier === 'free'
             ? 'Free tier: starter pool only (1 core / 1 GB RAM / 10 GB disk, plus Discord and Store bonuses).'
-            : `Paid via ${st.source}. ${st.days_left} day(s) left${st.ends_at ? ` — ends ${new Date(st.ends_at).toLocaleString()}` : ''}. Auto-renew is ${st.auto_renew ? 'ON' : 'OFF'}. Buying again stacks 30 more days.`}
+            : `Paid via ${st.source}. ${Math.max(0, Math.ceil(st.days_left))} day(s) left${st.ends_at ? ` — ends ${new Date(st.ends_at).toLocaleString()}` : ''}. Auto-renew is ${st.auto_renew ? 'ON' : 'OFF'}. Buying again stacks 30 more days.`}
         </p>
         {st.tier !== 'free' && (
           <div className="row-actions">
@@ -926,14 +923,13 @@ export function StorePage({ refresh }: { refresh: () => void }) {
         {items.map((it) => (
           <div className="card" key={it.id} data-testid={`store-${it.id}`}>
             <h3>{it.name}</h3>
-            <p className="sub">{it.description}</p>
             <p className="sub" style={{ marginTop: 6 }}>
-              Owned: {it.purchased} / {it.cap}
-              {it.at_cap ? ' — cap reached' : <> · next purchase: <b>{it.next_price_credits} credits</b>{it.purchased > 0 && <> (price rises +10% per purchase)</>}</>}
+              Owned: {it.purchased} / {it.cap_purchases}
+              {it.at_cap ? ' — cap reached' : <> · next purchase: <b>{it.current_price_credits} credits</b>{it.purchased > 0 && <> (the one after costs {it.next_price_credits} — price rises +10% per purchase)</>}</>}
             </p>
             <div className="row-actions" style={{ marginTop: 8 }}>
               <button className="btn btn-primary" disabled={it.at_cap} onClick={() => buy(it)}>
-                {it.at_cap ? 'Cap reached' : `Buy for ${it.next_price_credits} credits`}
+                {it.at_cap ? 'Cap reached' : `Buy for ${it.current_price_credits} credits`}
               </button>
             </div>
           </div>
@@ -951,7 +947,7 @@ export function StorePage({ refresh }: { refresh: () => void }) {
               {history.map((p) => (
                 <tr key={p.id}>
                   <td>{new Date(p.created_at).toLocaleString()}</td>
-                  <td>{p.item_name}</td>
+                  <td>{items.find((i) => i.id === p.item_id)?.name ?? p.item_id}</td>
                   <td>{p.step + 1}</td>
                   <td>{p.price_credits} credits</td>
                 </tr>
@@ -967,7 +963,7 @@ export function StorePage({ refresh }: { refresh: () => void }) {
 export function ClaimsPage({ account, refresh }: { account: Account; refresh: () => void }) {
   const [st, setSt] = useState<ClaimCentreState | null>(null)
   const [msg, setMsg] = useState('')
-  const [link, setLink] = useState<{ token: string; destination: string; note: string } | null>(null)
+  const [link, setLink] = useState<{ token: string; url: string; provider: string; reward_tokens: number } | null>(null)
   const [inviteName, setInviteName] = useState('')
   const load = useCallback(() => {
     api.claims().then(setSt).catch(() => {})
@@ -1008,7 +1004,7 @@ export function ClaimsPage({ account, refresh }: { account: Account; refresh: ()
       <div className="card" data-testid="claim-links">
         <h3>Sponsored links — 1 token each</h3>
         <p className="sub">
-          {st.links_completed_today} of {st.links_cap} completed today ({st.links_remaining_today} left). Each link
+          {st.links_today} of {st.links_cap} completed today ({st.links_cap - st.links_today} left). Each link
           issues a single-use verification token; the token pays once, after a real visit — replayed, expired or
           forged tokens pay nothing and count as fraud signals on your standing record. (Provider: FAKE dev provider
           until the owner connects the real link network. No surveys — ever.)
@@ -1016,7 +1012,7 @@ export function ClaimsPage({ account, refresh }: { account: Account; refresh: ()
         <div className="row-actions" style={{ marginTop: 8 }}>
           <button
             className="btn btn-primary"
-            disabled={st.links_remaining_today <= 0}
+            disabled={st.links_today >= st.links_cap}
             onClick={async () => {
               try {
                 setLink(await api.linkStart())
@@ -1032,7 +1028,7 @@ export function ClaimsPage({ account, refresh }: { account: Account; refresh: ()
         {link && (
           <div style={{ marginTop: 10 }}>
             <p className="sub">
-              Destination (fake provider): {link.destination}. {link.note}
+              Destination ({link.provider}): {link.url} — pays {link.reward_tokens} token on verified completion.
             </p>
             <div className="row-actions">
               <button
@@ -1060,12 +1056,12 @@ export function ClaimsPage({ account, refresh }: { account: Account; refresh: ()
         <h3>Discord — link & server boost</h3>
         <p className="sub">
           {st.discord_linked
-            ? `Discord linked (${account.discord_username}) — +${st.discord_bonus_ram_mb} MB RAM is in your pool.`
+            ? `Discord linked (${account.discord_username}) — the +1 GB RAM bonus is in your pool.`
             : 'Discord is not linked — link it on the Dashboard for +1 GB RAM.'}{' '}
           Boosting the Discord server pays <b>{st.boost_tokens} tokens</b> per boost, registered by the Discord bot
           (signed bot endpoint — there is no button here because only the bot can see a boost). If a boost ends
           within 14 days, the 500 tokens are reversed.
-          {st.boost_claimed ? ' A boost reward is currently active on this account.' : ''}
+          {st.boosts_active > 0 ? ` ${st.boosts_active} boost reward(s) currently active on this account.` : ''}
         </p>
       </div>
 
@@ -1093,9 +1089,9 @@ export function ClaimsPage({ account, refresh }: { account: Account; refresh: ()
             Record invite
           </button>
         </div>
-        {st.invites.length > 0 && (
+        {(st.invites_pending > 0 || st.invites_paid > 0) && (
           <p className="sub" style={{ marginTop: 8 }}>
-            Your invites: {st.invites.map((i) => `${i.state} (pays ${i.payout_credits} credits ${i.state === 'pending' ? `after ${new Date(i.hold_until).toLocaleDateString()}` : ''})`).join(' · ')}
+            Your invites: {st.invites_pending} in the 7-day hold · {st.invites_paid} paid out (25 credits each).
           </p>
         )}
       </div>
@@ -1104,16 +1100,16 @@ export function ClaimsPage({ account, refresh }: { account: Account; refresh: ()
 
       <div className="card">
         <h3>Recent claims</h3>
-        {st.recent_claims.length === 0 ? (
+        {st.claims.length === 0 ? (
           <p className="sub">No claims yet.</p>
         ) : (
           <table className="table">
             <thead><tr><th>When</th><th>Kind</th><th>Amount</th><th>State</th></tr></thead>
             <tbody>
-              {st.recent_claims.map((cl) => (
+              {st.claims.map((cl) => (
                 <tr key={cl.id}>
                   <td>{new Date(cl.created_at).toLocaleString()}</td>
-                  <td>{cl.kind}</td>
+                  <td>{cl.type}</td>
                   <td className={cl.amount >= 0 ? 'pos' : 'neg'}>{cl.amount >= 0 ? '+' : ''}{cl.amount} {cl.currency}</td>
                   <td>{cl.state}</td>
                 </tr>

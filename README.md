@@ -4,9 +4,10 @@ One brand, one account, one panel, one shared resource pool, one wallet —
 game/app servers, LXC containers and KVM VMs in a single panel, modelled on
 the Zaleris / plugged.host / switched.cloud study (Plan v2).
 
-**Status: Phase 5 built and tested** (Phases 0–4: foundation, Proxmox LXC,
-Postgres, node registry, Docker node agent, Proxmox KVM). See
-[`docs/PHASE5-REPORT.md`](docs/PHASE5-REPORT.md)
+**Status: Phase 6 built and tested** (Phases 0–5: foundation, Proxmox LXC,
+Postgres, node registry, Docker node agent, Proxmox KVM, capacity &
+lifecycle automation). See
+[`docs/PHASE6-REPORT.md`](docs/PHASE6-REPORT.md)
 (and the earlier phase reports) for exact test evidence, what is real vs
 simulated, and honest limits.
 
@@ -15,7 +16,7 @@ simulated, and honest limits.
 - Starter pool per account: **1 core CPU (100%), 1 GB RAM (1024 MB), 10 GB disk (10240 MB)**
 - Discord link: **+1 GB RAM** while linked
 - Discord boost reward: **500 Tokens** (ledger size used by admin grants)
-- **No surveys anywhere** — earning is sponsored links + ad banners + Discord (economy phase; not built yet)
+- **No surveys anywhere** — earning is sponsored links + ad banners + Discord (built in Phase 6)
 - Limit-crossing / suspicious activity: **automatic 1-hour suspension** of all
   the account's workloads, with audit + standing entries and automatic restore
 
@@ -125,6 +126,26 @@ as-left on top-up within the 3-day grace, then are deleted). One
 background **worker** (30 s) runs suspension restore, Runtime
 settlement/grace, limbo and queue release. All of it is tested with a
 fake clock against the fake drivers — no real node behaviour is claimed.
+
+**Phase 6** adds the economy and the enforcement ladder: **real
+memberships** (Free/Plus/Premium as account state — Plus 15 Tokens,
+Premium 30 Tokens per 30 days, stacking, auto-renew flag, expiry →
+downgrade with the plan's allowance-cut settler shrinking over-pool
+workloads toward the floors; the Phase 5 queue priority and Runtime
+Plus+ rate now read the real tier), a **Resource Store** (permanent
+pool upgrades for Credits at the Plan v2 prices — 75/52/42 Cr — with
++10%-per-repeat escalation, purchase caps, atomic spend+grant and a
+purchase history), the **Claim Centre** (daily token claim with 7-day
+streak bonus, sponsored-link claims behind single-use signed
+verification tokens with a 10/day cap, Discord boost registration at
+500 Tokens with a 14-day reversal window, invites at 25 Credits after
+a 7-day retention hold), **ad-banner slots** from panel config, and the
+**enforcement ladder** (L1 1-hour suspension → L2 24 hours → L3 account
+review → L4 termination for illegal categories; claim-fraud signals and
+alt signals feed it; every step audit-logged and visible on the
+Standing page with an appeals note). The payment, link-network, ad and
+Discord-bot integrations are **provider interfaces with FAKE providers**
+— no real accounts exist yet (owner gates).
 
 Run an agent (on a node with a Docker daemon on TCP):
 

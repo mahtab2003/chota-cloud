@@ -46,26 +46,26 @@ export interface Suspension {
 /** Phase 6: real membership state (Plan v2 §11, §14). */
 export interface MembershipStatus {
   tier: string
-  source: string
+  source?: string
   starts_at?: string
   ends_at?: string
   auto_renew: boolean
-  price_tokens: number
-  cash_price_cents: number
   days_left: number
+  price_plus_tokens: number
+  price_premium_tokens: number
+  review_state?: string
 }
 
 /** Phase 6: one Resource Store catalogue row (Plan v2 §11). */
 export interface StoreItem {
   id: string
   name: string
-  description: string
   cpu_percent: number
   ram_mb: number
   disk_mb: number
   base_price_credits: number
+  cap_purchases: number
   purchased: number
-  cap: number
   current_price_credits: number
   next_price_credits: number
   at_cap: boolean
@@ -74,23 +74,20 @@ export interface StoreItem {
 export interface StorePurchase {
   id: string
   item_id: string
-  item_name: string
   step: number
   price_credits: number
-  cpu_percent: number
-  ram_mb: number
-  disk_mb: number
   created_at: string
 }
 
 /** Phase 6: one claim-centre claim (daily, link, boost, invite…). */
 export interface Claim {
   id: string
-  kind: string
+  type: string
+  provider_ref?: string
   currency: string
   amount: number
   state: string
-  detail: string
+  detail?: string
   created_at: string
 }
 
@@ -98,7 +95,7 @@ export interface DailyClaimResult {
   amount: number
   bonus: number
   streak: number
-  claim: Claim
+  claim_id: string
 }
 
 export interface Invite {
@@ -106,24 +103,23 @@ export interface Invite {
   inviter_id: string
   invited_id: string
   state: string
-  payout_credits: number
-  hold_until: string
   created_at: string
+  paid_at?: string
 }
 
 /** Phase 6: the claim centre read model (Plan v2 §12). */
 export interface ClaimCentreState {
+  discord_linked: boolean
   daily_claimed_today: boolean
   daily_streak: number
-  links_completed_today: number
+  links_today: number
   links_cap: number
-  links_remaining_today: number
+  link_reward_tokens: number
+  boosts_active: number
   boost_tokens: number
-  boost_claimed: boolean
-  discord_linked: boolean
-  discord_bonus_ram_mb: number
-  invites: Invite[]
-  recent_claims: Claim[]
+  invites_pending: number
+  invites_paid: number
+  claims: Claim[]
 }
 
 /** Phase 6: an ad-banner slot rendered from panel config (Plan v2
@@ -134,8 +130,7 @@ export interface BannerSlot {
   provider: string
   headline: string
   body: string
-  cta: string
-  url: string
+  label: string
 }
 
 export interface Workload {
@@ -356,7 +351,7 @@ export const api = {
   claims: () => req<ClaimCentreState>('GET', '/api/claims'),
   claimDaily: () => req<{ daily: DailyClaimResult; idempotent_replay: boolean }>('POST', '/api/claims/daily'),
   linkStart: () =>
-    req<{ token: string; destination: string; expires_at: string; note: string }>('POST', '/api/claims/link/start'),
+    req<{ token: string; url: string; expires_at: string; reward_tokens: number; provider: string }>('POST', '/api/claims/link/start'),
   linkComplete: (token: string) => req<{ claim: Claim }>('POST', '/api/claims/link/complete', { token }),
   inviteCreate: (username: string) => req<Invite>('POST', '/api/claims/invite', { username }),
   banners: () => req<{ banners: BannerSlot[] }>('GET', '/api/banners'),

@@ -24,10 +24,10 @@ function json(body: unknown) {
 describe('MembershipPage (Phase 6)', () => {
   it('shows the free plan, prices and buys Plus with tokens', async () => {
     let bought = false
-    const free: MembershipStatus = { tier: 'free', source: '', auto_renew: false, price_tokens: 0, cash_price_cents: 0, days_left: 0 }
+    const free: MembershipStatus = { tier: 'free', source: '', auto_renew: false, price_plus_tokens: 15, price_premium_tokens: 30, days_left: 0 }
     const plus: MembershipStatus = {
       tier: 'plus', source: 'tokens', starts_at: '2026-12-04T00:00:00Z',
-      ends_at: '2027-01-03T00:00:00Z', auto_renew: false, price_tokens: 15, cash_price_cents: 300, days_left: 30,
+      ends_at: '2027-01-03T00:00:00Z', auto_renew: false, price_plus_tokens: 15, price_premium_tokens: 30, days_left: 30,
     }
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/api/membership' && (!init || init.method === undefined || init.method === 'GET')) return json(bought ? plus : free)
@@ -48,7 +48,7 @@ describe('MembershipPage (Phase 6)', () => {
   })
 
   it('labels the cash path as a fake provider', async () => {
-    const free: MembershipStatus = { tier: 'free', source: '', auto_renew: false, price_tokens: 0, cash_price_cents: 0, days_left: 0 }
+    const free: MembershipStatus = { tier: 'free', source: '', auto_renew: false, price_plus_tokens: 15, price_premium_tokens: 30, days_left: 0 }
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       if (url === '/api/membership') return json(free)
       if (url === '/api/membership/checkout') {
@@ -73,12 +73,12 @@ describe('MembershipPage (Phase 6)', () => {
 describe('StorePage (Phase 6)', () => {
   const items: StoreItem[] = [
     {
-      id: 'cpu-50', name: '+50% CPU', description: 'Adds 50% of one core.', cpu_percent: 50, ram_mb: 0, disk_mb: 0,
-      base_price_credits: 75, purchased: 1, cap: 6, current_price_credits: 75, next_price_credits: 83, at_cap: false,
+      id: 'cpu-50', name: '+50% CPU', cpu_percent: 50, ram_mb: 0, disk_mb: 0,
+      base_price_credits: 75, purchased: 1, cap_purchases: 6, current_price_credits: 83, next_price_credits: 91, at_cap: false,
     },
     {
-      id: 'ram-512', name: '+512 MB RAM', description: 'Adds 512 MB.', cpu_percent: 0, ram_mb: 512, disk_mb: 0,
-      base_price_credits: 52, purchased: 8, cap: 8, current_price_credits: 52, next_price_credits: 0, at_cap: true,
+      id: 'ram-512', name: '+512 MB RAM', cpu_percent: 0, ram_mb: 512, disk_mb: 0,
+      base_price_credits: 52, purchased: 8, cap_purchases: 8, current_price_credits: 121, next_price_credits: 0, at_cap: true,
     },
   ]
   it('shows escalating next prices, caps, and history', async () => {
@@ -86,7 +86,7 @@ describe('StorePage (Phase 6)', () => {
       if (url === '/api/store') {
         return json({
           items,
-          history: [{ id: 'p1', item_id: 'cpu-50', item_name: '+50% CPU', step: 0, price_credits: 75, cpu_percent: 50, ram_mb: 0, disk_mb: 0, created_at: '2026-12-04T00:00:00Z' }],
+          history: [{ id: 'p1', item_id: 'cpu-50', step: 0, price_credits: 75, created_at: '2026-12-04T00:00:00Z' }],
           pool: {
             total_cpu_percent: 150, total_ram_mb: 1024, total_disk_mb: 10240, used_cpu_percent: 0, used_ram_mb: 0,
             used_disk_mb: 0, free_cpu_percent: 150, free_ram_mb: 1024, free_disk_mb: 10240, discord_bonus_ram_mb: 0,
@@ -110,9 +110,9 @@ describe('StorePage (Phase 6)', () => {
 describe('ClaimsPage (Phase 6)', () => {
   const centre = (claimed: boolean): ClaimCentreState => ({
     daily_claimed_today: claimed, daily_streak: claimed ? 3 : 2,
-    links_completed_today: 1, links_cap: 10, links_remaining_today: 9,
-    boost_tokens: 500, boost_claimed: false, discord_linked: true, discord_bonus_ram_mb: 1024,
-    invites: [], recent_claims: [],
+    links_today: 1, links_cap: 10, link_reward_tokens: 1,
+    boost_tokens: 500, boosts_active: 0, discord_linked: true,
+    invites_pending: 0, invites_paid: 0, claims: [],
   })
   it('claims the daily token and flips to the claimed state', async () => {
     let claimed = false
@@ -120,7 +120,7 @@ describe('ClaimsPage (Phase 6)', () => {
       if (url === '/api/claims') return json(centre(claimed))
       if (url === '/api/claims/daily') {
         claimed = true
-        return json({ daily: { amount: 1, bonus: 0, streak: 3, claim: {} }, idempotent_replay: false })
+        return json({ daily: { amount: 1, bonus: 0, streak: 3, claim_id: 'c1' }, idempotent_replay: false })
       }
       return { ok: false, status: 404, json: async () => ({}) } as Response
     }))
@@ -155,8 +155,8 @@ describe('Banners (Phase 6)', () => {
       if (url === '/api/banners') {
         return json({
           banners: [
-            { slot: 'dashboard', provider: 'fake-house-ads', headline: 'Dash Ad', body: 'b', cta: 'Go', url: 'https://example.invalid/d' },
-            { slot: 'start', provider: 'fake-house-ads', headline: 'Start Ad', body: 'b', cta: 'Go', url: 'https://example.invalid/s' },
+            { slot: 'dashboard', provider: 'fake-house-ads', headline: 'Dash Ad', body: 'b', label: 'Advertisement' },
+            { slot: 'start', provider: 'fake-house-ads', headline: 'Start Ad', body: 'b', label: 'Advertisement' },
           ],
         })
       }

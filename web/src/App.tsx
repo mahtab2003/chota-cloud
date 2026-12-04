@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, engineLabel, formatRuntime, getToken, paidPriceCents, setToken, type Account, type BackupInfo, type BannerSlot, type ClaimCentreState, type MembershipStatus, type MoneyConfig, type NodeInfo, type PaymentInfo, type Pool, type RuntimeStatus, type SnapshotInfo, type StandingEntry, type StoreItem, type StorePurchase, type Suspension, type TemplateInfo, type VMTemplateInfo, type Workload } from './api'
+import { api, engineLabel, formatRuntime, getToken, paidPriceCents, setToken, type Account, type AdminAccountRow, type AdminAuditEntry, type BackupInfo, type BannerSlot, type ClaimCentreState, type MembershipStatus, type MoneyConfig, type NodeInfo, type PaymentInfo, type PlatformStats, type Pool, type RuntimeStatus, type SnapshotInfo, type StandingEntry, type StatusInfo, type StoreItem, type StorePurchase, type Suspension, type TemplateInfo, type TicketInfo, type TicketMessage, type VMTemplateInfo, type Workload } from './api'
 import PoolMeters, { Meter } from './components/PoolMeters'
 
-type Page = 'dashboard' | 'workloads' | 'wallet' | 'membership' | 'store' | 'claims' | 'standing' | 'audit' | 'nodes'
+type Page = 'dashboard' | 'workloads' | 'wallet' | 'membership' | 'store' | 'claims' | 'standing' | 'audit' | 'nodes' | 'tickets' | 'admin' | 'status' | 'terms' | 'privacy' | 'aup'
 const NAV: { id: Page; label: string; icon: string }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: '▦' },
   { id: 'workloads', label: 'Workloads', icon: '⬢' },
@@ -10,10 +10,13 @@ const NAV: { id: Page; label: string; icon: string }[] = [
   { id: 'membership', label: 'Membership', icon: '★' },
   { id: 'store', label: 'Store', icon: '✚' },
   { id: 'claims', label: 'Claim Centre', icon: '🎁' },
+  { id: 'tickets', label: 'Tickets', icon: '✉' },
   { id: 'standing', label: 'Standing', icon: '⚖' },
   { id: 'audit', label: 'Activity', icon: '☰' },
 ]
 const NODES_NAV: { id: Page; label: string; icon: string } = { id: 'nodes', label: 'Nodes', icon: '▤' }
+const ADMIN_NAV: { id: Page; label: string; icon: string } = { id: 'admin', label: 'Admin', icon: '⚙' }
+const PAGE_TITLES: Partial<Record<Page, string>> = { status: 'Service status', terms: 'Terms of Service', privacy: 'Privacy Policy', aup: 'Acceptable Use Policy' }
 
 function useCountdown(endsAt: string | null): string {
   const [, setTick] = useState(0)
@@ -38,6 +41,8 @@ export default function App() {
   const [suspension, setSuspension] = useState<Suspension | null>(null)
   const [balances, setBalances] = useState<Record<string, number>>({})
   const [workloads, setWorkloads] = useState<Workload[]>([])
+  const [ticketUnread, setTicketUnread] = useState(0)
+  const [publicPage, setPublicPage] = useState<Page | null>(null)
 
   const refresh = useCallback(async () => {
     if (!getToken()) return
@@ -49,6 +54,7 @@ export default function App() {
       setSuspension(p.suspension)
       setWorkloads(w.workloads)
       setBalances(wal.balances)
+      api.ticketsUnread().then((u) => setTicketUnread(u.unread)).catch(() => {})
     } catch {
       setToken(null)
       setAccount(null)
@@ -64,9 +70,16 @@ export default function App() {
   const countdown = useCountdown(suspension?.ends_at ?? null)
 
   if (!booted) return <div className="auth-wrap">Loading…</div>
-  if (!account) return <AuthScreen onAuth={refresh} />
+  if (!account) {
+    if (publicPage === 'status') return <PublicShell title="Service status" onBack={() => setPublicPage(null)}><StatusPage /></PublicShell>
+    if (publicPage === 'terms' || publicPage === 'privacy' || publicPage === 'aup') {
+      return <PublicShell title={PAGE_TITLES[publicPage]} onBack={() => setPublicPage(null)}><LegalPage doc={publicPage} /></PublicShell>
+    }
+    return <AuthScreen onAuth={refresh} onPublic={setPublicPage} />
+  }
 
-  const nav = account.role === 'admin' ? [...NAV, NODES_NAV] : NAV
+  const nav = account.role === 'admin' ? [...NAV, ADMIN_NAV, NODES_NAV] : NAV
+  const badgeFor = (id: Page) => ((id === 'tickets' || id === 'admin') && ticketUnread > 0 ? ticketUnread : 0)
 
   return (
     <div className="shell">
@@ -75,15 +88,22 @@ export default function App() {
         {nav.map((n) => (
           <button key={n.id} className={`nav-item ${page === n.id ? 'active' : ''}`} onClick={() => setPage(n.id)}>
             <span aria-hidden>{n.icon}</span> {n.label}
+            {badgeFor(n.id) > 0 && <span className="nav-badge" aria-label={`${badgeFor(n.id)} unread ticket messages`}>{badgeFor(n.id)}</span>}
           </button>
         ))}
         <div className="sidebar-spacer" />
         {pool && <PoolMeters pool={pool} balances={balances} runtime={runtime} />}
+        <div className="footer-links">
+          <button onClick={() => setPage('status')}>Status</button>
+          <button onClick={() => setPage('terms')}>Terms</button>
+          <button onClick={() => setPage('privacy')}>Privacy</button>
+          <button onClick={() => setPage('aup')}>AUP</button>
+        </div>
       </aside>
 
       <div className="main">
         <header className="topbar">
-          <h1>{nav.find((n) => n.id === page)?.label}</h1>
+          <h1>{nav.find((n) => n.id === page)?.label ?? PAGE_TITLES[page] ?? ''}</h1>
           <div className="spacer" />
           <span className="user-chip">
             {account.username} · {account.role} · {account.tier ?? 'free'}
@@ -129,9 +149,13 @@ export default function App() {
           {page === 'membership' && <MembershipPage refresh={refresh} />}
           {page === 'store' && <StorePage refresh={refresh} />}
           {page === 'claims' && <ClaimsPage account={account} refresh={refresh} />}
-          {page === 'standing' && <StandingPage account={account} />}
+          {page === 'standing' && <StandingPage account={account} go={setPage} />}
           {page === 'audit' && <AuditPage />}
           {page === 'nodes' && <NodesPage />}
+          {page === 'tickets' && <TicketsPage account={account} refresh={refresh} />}
+          {page === 'admin' && account.role === 'admin' && <AdminPage />}
+          {page === 'status' && <StatusPage />}
+          {(page === 'terms' || page === 'privacy' || page === 'aup') && <LegalPage doc={page} />}
         </main>
       </div>
 
@@ -140,6 +164,7 @@ export default function App() {
           <button key={n.id} className={page === n.id ? 'active' : ''} onClick={() => setPage(n.id)}>
             <span aria-hidden style={{ fontSize: 17 }}>{n.icon}</span>
             {n.label}
+            {badgeFor(n.id) > 0 && <span className="nav-badge">{badgeFor(n.id)}</span>}
           </button>
         ))}
       </nav>
@@ -147,7 +172,7 @@ export default function App() {
   )
 }
 
-function AuthScreen({ onAuth }: { onAuth: () => void }) {
+function AuthScreen({ onAuth, onPublic }: { onAuth: () => void; onPublic: (p: Page) => void }) {
   const [mode, setMode] = useState<'login' | 'register'>('register')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -194,7 +219,26 @@ function AuthScreen({ onAuth }: { onAuth: () => void }) {
         >
           {mode === 'register' ? 'I already have an account' : 'Create a new account'}
         </button>
+        <div className="footer-links" style={{ justifyContent: 'center', marginTop: 14 }}>
+          <button type="button" onClick={() => onPublic('status')}>Service status</button>
+          <button type="button" onClick={() => onPublic('terms')}>Terms</button>
+          <button type="button" onClick={() => onPublic('privacy')}>Privacy</button>
+          <button type="button" onClick={() => onPublic('aup')}>Acceptable use</button>
+        </div>
       </form>
+    </div>
+  )
+}
+
+/** Public (logged-out) shell for the status + legal pages. */
+function PublicShell({ title, onBack, children }: { title?: string; onBack: () => void; children: React.ReactNode }) {
+  return (
+    <div className="auth-wrap" style={{ alignItems: 'flex-start', overflowY: 'auto' }}>
+      <div style={{ width: '100%', maxWidth: 860, margin: '24px auto' }}>
+        <button className="btn btn-sm" onClick={onBack}>← Back to sign in</button>
+        <h1 style={{ margin: '14px 0' }}>{title}</h1>
+        {children}
+      </div>
     </div>
   )
 }
@@ -924,13 +968,30 @@ export function WalletPage({ runtime, refresh, go }: { runtime: RuntimeStatus | 
   )
 }
 
-function StandingPage({ account }: { account: Account }) {
+export function StandingPage({ account, go }: { account: Account; go: (p: Page) => void }) {
   const [data, setData] = useState<{ standing: StandingEntry[]; active_suspension: Suspension | null } | null>(null)
+  const [msg, setMsg] = useState('')
   useEffect(() => {
     api.standing().then(setData).catch(() => {})
   }, [])
   if (!data) return <div className="card">Loading standing…</div>
   const sus = data.active_suspension
+  // Phase 8: appeals are real tickets now — one click files a
+  // suspension-appeal ticket linked to the exact standing entry.
+  const appeal = async (e: StandingEntry) => {
+    setMsg('')
+    try {
+      await api.createTicket({
+        subject: `Appeal: ${e.kind} entry #${e.id}`,
+        category: 'suspension_appeal',
+        standing_entry_id: e.id,
+        body: `I am appealing this standing entry: "${e.reason}" (${new Date(e.created_at).toLocaleString()}). What happened, from my side: `,
+      })
+      go('tickets')
+    } catch (ex) {
+      setMsg(ex instanceof Error ? ex.message : 'appeal failed')
+    }
+  }
   return (
     <>
       <div className="card">
@@ -953,10 +1014,11 @@ function StandingPage({ account }: { account: Account }) {
           over-allocation attempts count as signals toward the ladder.
         </p>
         <p className="sub" style={{ marginTop: 8 }}>
-          <b>Appeals:</b> if you believe a suspension, cut or reversal on this page is wrong, open a support ticket
-          quoting the entry below — ticket creation arrives with the support phase; until then, appeals are handled by
-          an admin reviewing this exact record. Nothing here is hidden from you: this is the same record the admins see.
+          <b>Appeals:</b> if you believe a suspension, cut or reversal on this page is wrong, use the{' '}
+          <b>Appeal this entry</b> button next to it below — it opens a support ticket linked to that exact entry,
+          and you can file it while suspended. Nothing here is hidden from you: this is the same record the admins see.
         </p>
+        {msg && <div className="error" style={{ marginTop: 8 }}>{msg}</div>}
       </div>
       <div className="card">
         <h3>Record</h3>
@@ -964,6 +1026,11 @@ function StandingPage({ account }: { account: Account }) {
         {data.standing.map((e) => (
           <p className="sub" key={e.id} style={{ marginTop: 8 }}>
             <span className="badge">{e.kind}</span> {e.reason} — {new Date(e.created_at).toLocaleString()}
+            {(e.kind === 'suspension' || e.kind === 'offence') && (
+              <button className="btn btn-sm" style={{ marginLeft: 10 }} onClick={() => appeal(e)}>
+                Appeal this entry
+              </button>
+            )}
           </p>
         ))}
       </div>
@@ -1324,6 +1391,462 @@ function AuditPage() {
           ))}
         </tbody>
       </table>
+    </div>
+  )
+}
+
+// ---------- Phase 8 pages: tickets, admin console, status, legal ----------
+
+const TICKET_CATEGORIES: { id: string; label: string }[] = [
+  { id: 'general', label: 'General' },
+  { id: 'billing', label: 'Billing' },
+  { id: 'technical', label: 'Technical' },
+  { id: 'suspension_appeal', label: 'Suspension appeal' },
+  { id: 'other', label: 'Other' },
+]
+
+function ticketStatusLabel(s: string): string {
+  return s.replace(/_/g, ' ')
+}
+
+/** One ticket thread: messages, reply box, status actions. Shared by
+ * the user Tickets page and the admin queue. Status rules mirror the
+ * API: owners may close/reopen; staff may set any status. */
+export function TicketThread({ ticketId, isAdmin, onChanged }: { ticketId: string; isAdmin: boolean; onChanged?: () => void }) {
+  const [ticket, setTicket] = useState<TicketInfo | null>(null)
+  const [messages, setMessages] = useState<TicketMessage[]>([])
+  const [draft, setDraft] = useState('')
+  const [err, setErr] = useState('')
+
+  const load = useCallback(() => {
+    api.ticket(ticketId).then((r) => { setTicket(r.ticket); setMessages(r.messages) }).catch(() => {})
+  }, [ticketId])
+  useEffect(load, [load])
+
+  if (!ticket) return <div className="card">Loading ticket…</div>
+
+  const act = async (fn: () => Promise<unknown>) => {
+    setErr('')
+    try {
+      await fn()
+      load()
+      onChanged?.()
+    } catch (ex) {
+      setErr(ex instanceof Error ? ex.message : 'failed')
+    }
+  }
+
+  return (
+    <div className="card" data-testid="ticket-thread">
+      <h3>{ticket.subject}</h3>
+      <p className="sub">
+        <span className="badge">{ticketStatusLabel(ticket.status)}</span>{' '}
+        <span className="badge">{TICKET_CATEGORIES.find((c) => c.id === ticket.category)?.label ?? ticket.category}</span>{' '}
+        {ticket.owner_username && <>by {ticket.owner_username} · </>}
+        opened {new Date(ticket.created_at).toLocaleString()}
+        {ticket.standing_entry_id ? <> · appeals standing entry #{ticket.standing_entry_id}</> : null}
+      </p>
+      <div style={{ marginTop: 12 }}>
+        {messages.map((m) => (
+          <div key={m.id} className={`msg ${m.author_role === 'admin' ? 'msg-staff' : ''}`}>
+            <p className="sub" style={{ marginBottom: 3 }}>
+              <b>{m.author_role === 'admin' ? 'Support' : (m.author_username ?? 'You')}</b> · {new Date(m.created_at).toLocaleString()}
+            </p>
+            <p style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{m.body}</p>
+          </div>
+        ))}
+      </div>
+      {err && <div className="error">{err}</div>}
+      {ticket.status !== 'closed' ? (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!draft.trim()) return
+            act(async () => { await api.replyTicket(ticketId, draft); setDraft('') })
+          }}
+        >
+          <label className="field">
+            Reply
+            <textarea className="input" rows={3} value={draft} onChange={(e) => setDraft(e.target.value)} required />
+          </label>
+          <div className="row-actions">
+            <button className="btn btn-primary btn-sm" type="submit">Send reply</button>
+            {isAdmin && ticket.status !== 'resolved' && (
+              <button className="btn btn-sm" type="button" onClick={() => act(() => api.ticketStatus(ticketId, 'resolved'))}>Resolve</button>
+            )}
+            <button className="btn btn-sm" type="button" onClick={() => act(() => api.ticketStatus(ticketId, 'closed'))}>Close ticket</button>
+          </div>
+        </form>
+      ) : (
+        <div className="row-actions">
+          <span className="sub">This ticket is closed.</span>
+          <button className="btn btn-sm" onClick={() => act(() => api.ticketStatus(ticketId, 'open'))}>Reopen</button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function TicketsPage({ account, refresh }: { account: Account; refresh: () => void }) {
+  const [tickets, setTickets] = useState<TicketInfo[]>([])
+  const [selected, setSelected] = useState<string | null>(null)
+  const [subject, setSubject] = useState('')
+  const [category, setCategory] = useState('general')
+  const [body, setBody] = useState('')
+  const [standingID, setStandingID] = useState<number>(0)
+  const [standing, setStanding] = useState<StandingEntry[]>([])
+  const [msg, setMsg] = useState('')
+
+  const load = useCallback(() => {
+    api.tickets().then((r) => setTickets(r.tickets)).catch(() => {})
+  }, [])
+  useEffect(load, [load])
+  useEffect(() => {
+    if (category === 'suspension_appeal') {
+      api.standing().then((r) => setStanding(r.standing.filter((e) => e.kind === 'suspension' || e.kind === 'offence'))).catch(() => {})
+    }
+  }, [category])
+
+  const create = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setMsg('')
+    try {
+      const t = await api.createTicket({
+        subject, category, body,
+        standing_entry_id: category === 'suspension_appeal' ? standingID : undefined,
+      })
+      setSubject('')
+      setBody('')
+      setSelected(t.id)
+      load()
+      refresh()
+    } catch (ex) {
+      setMsg(ex instanceof Error ? ex.message : 'failed')
+    }
+  }
+
+  return (
+    <div data-testid="tickets-page">
+      <div className="card">
+        <h3>Open a support ticket</h3>
+        <p className="sub">No email notifications — replies show up here and in the Tickets unread badge. Attachments are not supported.</p>
+        <form onSubmit={create} style={{ marginTop: 10 }}>
+          <label className="field">
+            Subject
+            <input className="input" value={subject} onChange={(e) => setSubject(e.target.value)} required minLength={3} maxLength={140} />
+          </label>
+          <label className="field">
+            Category
+            <select className="select" value={category} onChange={(e) => setCategory(e.target.value)}>
+              {TICKET_CATEGORIES.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+            </select>
+          </label>
+          {category === 'suspension_appeal' && (
+            <label className="field">
+              Standing entry you are appealing
+              <select className="select" value={standingID} onChange={(e) => setStandingID(Number(e.target.value))} required>
+                <option value={0}>Choose an entry from your Standing record…</option>
+                {standing.map((e) => (
+                  <option key={e.id} value={e.id}>#{e.id} · {e.kind} · {e.reason} ({new Date(e.created_at).toLocaleDateString()})</option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label className="field">
+            Message
+            <textarea className="input" rows={4} value={body} onChange={(e) => setBody(e.target.value)} required maxLength={5000} />
+          </label>
+          {msg && <div className="error">{msg}</div>}
+          <button className="btn btn-primary" type="submit">Open ticket</button>
+        </form>
+      </div>
+
+      <div className="card">
+        <h3>Your tickets</h3>
+        {tickets.length === 0 && <p className="sub">No tickets yet.</p>}
+        {tickets.map((t) => (
+          <p className="sub" key={t.id} style={{ marginTop: 8 }}>
+            <button className="btn btn-sm" onClick={() => setSelected(selected === t.id ? null : t.id)}>
+              {selected === t.id ? 'Hide' : 'Open'}
+            </button>{' '}
+            <b>{t.subject}</b> <span className="badge">{ticketStatusLabel(t.status)}</span>
+            {t.unread_count > 0 && <span className="nav-badge">{t.unread_count} new</span>}{' '}
+            · {t.message_count} message(s) · updated {new Date(t.updated_at).toLocaleString()}
+          </p>
+        ))}
+      </div>
+
+      {selected && (
+        <TicketThread ticketId={selected} isAdmin={account.role === 'admin'} onChanged={() => { load(); refresh() }} />
+      )}
+    </div>
+  )
+}
+
+export function AdminPage() {
+  const [stats, setStats] = useState<PlatformStats | null>(null)
+  const [accounts, setAccounts] = useState<AdminAccountRow[]>([])
+  const [tab, setTab] = useState<'accounts' | 'tickets' | 'grants' | 'audit'>('accounts')
+  const [msg, setMsg] = useState('')
+  // Grants form.
+  const [gUser, setGUser] = useState('')
+  const [gCurrency, setGCurrency] = useState('tokens')
+  const [gAmount, setGAmount] = useState(500)
+  const [gReason, setGReason] = useState('')
+  // Ticket queue.
+  const [queue, setQueue] = useState<TicketInfo[]>([])
+  const [qStatus, setQStatus] = useState('')
+  const [qSelected, setQSelected] = useState<string | null>(null)
+  // Audit viewer.
+  const [aAccount, setAAccount] = useState('')
+  const [aAction, setAAction] = useState('')
+  const [aFrom, setAFrom] = useState('')
+  const [aTo, setATo] = useState('')
+  const [auditRows, setAuditRows] = useState<AdminAuditEntry[]>([])
+
+  const loadOverview = useCallback(() => {
+    api.adminOverview().then((r) => { setStats(r.stats); setAccounts(r.accounts) }).catch(() => {})
+  }, [])
+  useEffect(loadOverview, [loadOverview])
+
+  const loadQueue = useCallback(() => {
+    api.adminTickets(qStatus || undefined).then((r) => setQueue(r.tickets)).catch(() => {})
+  }, [qStatus])
+  useEffect(() => { if (tab === 'tickets') loadQueue() }, [tab, loadQueue])
+
+  const loadAudit = useCallback(() => {
+    api.adminAudit({ account: aAccount, action: aAction, from: aFrom, to: aTo }).then((r) => setAuditRows(r.audit)).catch(() => {})
+  }, [aAccount, aAction, aFrom, aTo])
+  useEffect(() => { if (tab === 'audit') loadAudit() }, [tab, loadAudit])
+
+  const act = async (fn: () => Promise<unknown>, ok: string) => {
+    setMsg('')
+    try {
+      await fn()
+      setMsg(ok)
+      loadOverview()
+    } catch (ex) {
+      setMsg(ex instanceof Error ? ex.message : 'failed')
+    }
+  }
+
+  return (
+    <div data-testid="admin-page">
+      {stats && (
+        <div className="stat-grid">
+          <div className="stat"><div className="k">Accounts</div><div className="v">{stats.accounts}</div><div className="s">{stats.admins} admin(s) · {stats.suspended_accounts} suspended</div></div>
+          <div className="stat"><div className="k">Workloads</div><div className="v">{Object.values(stats.workloads_by_state).reduce((a, b) => a + b, 0)}</div><div className="s">{stats.workloads_by_state.running ?? 0} running · {stats.workloads_by_kind.game ?? 0} game · {stats.workloads_by_kind.container ?? 0} container · {stats.workloads_by_kind.vm ?? 0} VM</div></div>
+          <div className="stat"><div className="k">Nodes</div><div className="v">{stats.nodes_online}/{stats.nodes_total}</div><div className="s">online / registered</div></div>
+          <div className="stat"><div className="k">Open tickets</div><div className="v">{stats.open_tickets}</div><div className="s">awaiting resolution</div></div>
+          <div className="stat"><div className="k">Ledger (net)</div><div className="v">{stats.ledger_entries}</div><div className="s">entries · Cr {stats.ledger_totals.credits ?? 0} · Tok {stats.ledger_totals.tokens ?? 0} · Funds €{((stats.ledger_totals.funds ?? 0) / 100).toFixed(2)}</div></div>
+        </div>
+      )}
+      {msg && <div className="card" style={{ marginTop: 14 }}><p className="sub">{msg}</p></div>}
+
+      <div className="tabs" role="tablist" aria-label="Admin sections">
+        {(['accounts', 'tickets', 'grants', 'audit'] as const).map((t) => (
+          <button key={t} role="tab" aria-selected={tab === t} className={`btn btn-sm ${tab === t ? 'btn-primary' : ''}`} onClick={() => setTab(t)}>
+            {t === 'accounts' ? 'Accounts' : t === 'tickets' ? 'Ticket queue' : t === 'grants' ? 'Grants' : 'Audit log'}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'accounts' && (
+        <div className="card">
+          <h3>Accounts</h3>
+          <table className="table">
+            <thead><tr><th>User</th><th>Tier</th><th>Pool used</th><th>Balances</th><th>State</th><th>Actions</th></tr></thead>
+            <tbody>
+              {accounts.map((r) => (
+                <tr key={r.id}>
+                  <td><b>{r.username}</b> <span className="badge">{r.role}</span>{r.discord_linked ? ' · Discord' : ''}</td>
+                  <td>{r.tier}{r.review_state ? ` · ${r.review_state}` : ''}</td>
+                  <td>{r.pool ? `${r.pool.used_cpu_percent}/${r.pool.total_cpu_percent}% CPU · ${r.pool.used_ram_mb}/${r.pool.total_ram_mb} MB · ${r.pool.used_disk_mb}/${r.pool.total_disk_mb} MB` : '–'}</td>
+                  <td>Cr {r.balances.credits ?? 0} · Tok {r.balances.tokens ?? 0} · €{((r.balances.funds ?? 0) / 100).toFixed(2)}</td>
+                  <td>
+                    {r.suspended ? <span className="badge suspended">suspended L{r.suspension_level}</span> : <span className="badge running">active</span>}
+                    {' '}· {r.workloads} workload(s) · {r.open_tickets} open ticket(s)
+                  </td>
+                  <td>
+                    <div className="row-actions" style={{ marginTop: 0 }}>
+                      {!r.suspended && r.role !== 'admin' && (
+                        <button className="btn btn-sm btn-danger" onClick={() => act(() => api.adminFlag(r.id, 'suspended by admin from console'), `${r.username} suspended (level 1, 1 hour)`)}>Suspend</button>
+                      )}
+                      {r.suspended && (
+                        <button className="btn btn-sm" onClick={() => act(() => api.adminLift(r.id), `${r.username} restored`)}>Restore</button>
+                      )}
+                      {r.review_state === 'review' && (
+                        <button className="btn btn-sm" onClick={() => act(() => api.adminReview(r.id, 'clear'), `${r.username} review cleared`)}>Clear review</button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {tab === 'tickets' && (
+        <>
+          <div className="card">
+            <h3>Ticket queue</h3>
+            <label className="field" style={{ maxWidth: 260 }}>
+              Status filter
+              <select className="select" value={qStatus} onChange={(e) => setQStatus(e.target.value)}>
+                <option value="">All statuses</option>
+                {['open', 'awaiting_staff', 'awaiting_user', 'resolved', 'closed'].map((s) => <option key={s} value={s}>{ticketStatusLabel(s)}</option>)}
+              </select>
+            </label>
+            {queue.length === 0 && <p className="sub">No tickets in this view.</p>}
+            {queue.map((t) => (
+              <p className="sub" key={t.id} style={{ marginTop: 8 }}>
+                <button className="btn btn-sm" onClick={() => setQSelected(qSelected === t.id ? null : t.id)}>
+                  {qSelected === t.id ? 'Hide' : 'Open'}
+                </button>{' '}
+                <b>{t.subject}</b> <span className="badge">{ticketStatusLabel(t.status)}</span>
+                {t.unread_count > 0 && <span className="nav-badge">{t.unread_count} new</span>}{' '}
+                · by {t.owner_username} · {t.category} · updated {new Date(t.updated_at).toLocaleString()}
+              </p>
+            ))}
+          </div>
+          {qSelected && <TicketThread ticketId={qSelected} isAdmin onChanged={loadQueue} />}
+        </>
+      )}
+
+      {tab === 'grants' && (
+        <div className="card">
+          <h3>Grant currency</h3>
+          <p className="sub">Posts to the append-only ledger with your admin id as the actor — the grant appears in the audit log and the user's wallet history. Idempotency keys make a retried grant safe.</p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              act(
+                () => api.adminGrant({ username: gUser, currency: gCurrency, amount: gAmount, reason: gReason, idempotency_key: `ui-grant-${Date.now()}` }),
+                `Granted ${gAmount} ${gCurrency} to ${gUser}`,
+              )
+            }}
+            style={{ marginTop: 10 }}
+          >
+            <label className="field">Username<input className="input" value={gUser} onChange={(e) => setGUser(e.target.value)} required /></label>
+            <label className="field">
+              Currency
+              <select className="select" value={gCurrency} onChange={(e) => setGCurrency(e.target.value)}>
+                <option value="credits">Credits</option>
+                <option value="tokens">Tokens</option>
+                <option value="funds">Funds (EUR cents)</option>
+              </select>
+            </label>
+            <label className="field">Amount<input className="input" type="number" value={gAmount} onChange={(e) => setGAmount(Number(e.target.value))} required /></label>
+            <label className="field">Reason<input className="input" value={gReason} onChange={(e) => setGReason(e.target.value)} required /></label>
+            <button className="btn btn-primary" type="submit">Post grant</button>
+          </form>
+        </div>
+      )}
+
+      {tab === 'audit' && (
+        <div className="card">
+          <h3>Platform audit log</h3>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <label className="field" style={{ flex: '1 1 160px' }}>Account (username or id)<input className="input" value={aAccount} onChange={(e) => setAAccount(e.target.value)} /></label>
+            <label className="field" style={{ flex: '1 1 160px' }}>Action prefix (e.g. enforcement.)<input className="input" value={aAction} onChange={(e) => setAAction(e.target.value)} /></label>
+            <label className="field" style={{ flex: '1 1 140px' }}>From<input className="input" type="date" value={aFrom} onChange={(e) => setAFrom(e.target.value)} /></label>
+            <label className="field" style={{ flex: '1 1 140px' }}>To<input className="input" type="date" value={aTo} onChange={(e) => setATo(e.target.value)} /></label>
+          </div>
+          {auditRows.length === 0 && <p className="sub">No audit entries match.</p>}
+          <table className="table">
+            <thead><tr><th>When</th><th>Account</th><th>Action</th><th>Detail</th></tr></thead>
+            <tbody>
+              {auditRows.map((r) => (
+                <tr key={r.id}><td>{new Date(r.created_at).toLocaleString()}</td><td>{r.username ?? r.account_id}</td><td>{r.action}</td><td>{r.detail}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function StatusPage() {
+  const [st, setSt] = useState<StatusInfo | null>(null)
+  const [err, setErr] = useState('')
+  useEffect(() => {
+    api.status().then(setSt).catch((ex) => setErr(ex instanceof Error ? ex.message : 'unavailable'))
+  }, [])
+  if (err) return <div className="card"><h3>Service status</h3><p className="sub">Status unavailable: {err}</p></div>
+  if (!st) return <div className="card">Loading status…</div>
+  return (
+    <div data-testid="status-page">
+      <div className="stat-grid">
+        <div className="stat"><div className="k">Platform</div><div className="v">{st.status === 'ok' ? 'Operational' : st.status}</div><div className="s">as of {new Date(st.time).toLocaleString()}</div></div>
+        <div className="stat"><div className="k">Nodes online</div><div className="v">{st.nodes_online}/{st.nodes_total}</div><div className="s">{Object.entries(st.nodes_by_driver).map(([d, n]) => `${d}: ${n}`).join(' · ') || 'no nodes registered'}</div></div>
+        <div className="stat"><div className="k">Workloads running</div><div className="v">{st.workloads_running}</div><div className="s">of {st.workloads_total} total</div></div>
+      </div>
+      <div className="card" style={{ marginTop: 14 }}>
+        <h3>Workloads by state</h3>
+        {Object.keys(st.workloads_by_state).length === 0 && <p className="sub">No workloads yet.</p>}
+        {Object.entries(st.workloads_by_state).map(([state, n]) => (
+          <p className="sub" key={state} style={{ marginTop: 6 }}><span className="badge">{state}</span> {n}</p>
+        ))}
+        <p className="sub" style={{ marginTop: 10 }}>This page is public and shows aggregate service health only — never account data.</p>
+      </div>
+    </div>
+  )
+}
+
+const LEGAL_DOCS: Record<'terms' | 'privacy' | 'aup', { title: string; sections: { h: string; p: string }[] }> = {
+  terms: {
+    title: 'Terms of Service',
+    sections: [
+      { h: 'The account and the pool', p: 'One account gives you one shared resource pool: 1 core CPU (100%), 1 GB RAM and 10 GB disk to start. Linking Discord adds +1 GB RAM while linked. Game/app servers, LXC containers and KVM VMs all draw from the same pool; VMs reserve at 2× their size. Resources bought in the Resource Store are permanent; membership bonuses last while the membership is active.' },
+      { h: 'Runtime', p: 'Containers and VMs consume Runtime while they exist (1 hour of Runtime per hour). Every account starts with 3 days. Tokens buy more Runtime (1 token = 1 day; 2 days with Plus or above). At zero, VPS workloads stop; top up within 3 days to restore them as-left, after which they are deleted.' },
+      { h: 'Idle workloads', p: 'Game/app servers idle for 48 hours are parked, then hibernated, and deleted after a further 7 days. Paid dedicated workloads are exempt from the pool, Runtime, queue and idle policy.' },
+      { h: 'Currencies', p: 'Credits, Tokens and Funds are separate, non-convertible ledger balances. Credits buy permanent resources. Tokens buy memberships and Runtime. Funds (EUR) pay for dedicated workloads and snapshot add-ons. Top-up packs are EUR 1 / 5 / 10. Paid workloads are billed monthly from Funds; unpaid at renewal they stop and are deleted 3 days later.' },
+      { h: 'Earning', p: 'You can earn Tokens and Credits through the Claim Centre: a daily claim, sponsored links, Discord activity (linking, invites, and a 500-Token server boost reward). There are no surveys on this platform. Fraudulent claims (replayed, expired or forged completions) are reversed and count toward enforcement.' },
+      { h: 'Enforcement', p: 'Crossing a limit or suspicious activity suspends all free workloads for 1 hour (level 1). Repeat offences within 30 days escalate: 24 hours (level 2), account review (level 3), termination for illegal abuse (level 4). Every step is on your Standing page, and levels 2–4 can be appealed by support ticket. Paid workloads are not suspended by enforcement.' },
+      { h: 'Availability', p: 'The free tier is best-effort with a start queue at capacity. Backups for game/app servers (5 slots) are included; container/VM snapshots are a paid add-on. We may change limits and prices for the free tier with notice in the panel; DECIDED launch figures are the ones shown in the panel.' },
+    ],
+  },
+  privacy: {
+    title: 'Privacy Policy',
+    sections: [
+      { h: 'What we store', p: 'Your account (username, argon2id password hash — never the password), your workloads and their configuration, your three ledger balances with a full append-only history, your standing and audit records, your support tickets, and — if you link it — your Discord username. Cloud-init passwords for VMs are write-only: passed to the node at creation, never stored or shown again.' },
+      { h: 'Sessions', p: 'Login sessions are opaque tokens; only a SHA-256 hash of each token is stored, and sessions expire after 7 days or on logout.' },
+      { h: 'What we do not do', p: 'We do not sell account data, we do not run surveys, and we do not track you for third-party advertising profiles. Ad banners are served from panel configuration; the earning providers (sponsored links) receive only the claim token needed to credit you.' },
+      { h: 'Visibility', p: 'Your standing record and audit log are visible to you in full — the same record admins see. Support tickets are visible only to you and staff. The public status page shows aggregate counts only.' },
+      { h: 'Your choices', p: 'You can unlink Discord at any time (the +1 GB RAM bonus ends with it). Account deletion and data export are handled by support ticket until self-serve tooling ships.' },
+    ],
+  },
+  aup: {
+    title: 'Acceptable Use Policy',
+    sections: [
+      { h: 'Prohibited', p: 'Cryptocurrency mining; denial-of-service attacks or traffic flooding; port scanning or probing third-party systems; spam and unsolicited bulk mail (SMTP is blocked on the free tier); hosting or distributing illegal content; malware; credential theft and phishing; evading bans or suspensions with alternate accounts; farming claims, invites or boosts with fake accounts; reselling free-tier resources.' },
+      { h: 'Signals and enforcement', p: 'Repeated over-allocation attempts, claim fraud (replayed, expired or forged tokens), abuse-scan findings and alt-account signals feed the enforcement ladder: 1-hour suspension, then 24 hours, then account review, then termination for illegal categories. Every signal and step is recorded on your Standing page.' },
+      { h: 'Appeals', p: 'If you believe a signal or suspension is wrong, open a suspension-appeal ticket linked to the standing entry. Appeals are reviewed by a human against the same record you can see.' },
+      { h: 'Paid workloads', p: 'The same prohibitions apply to paid workloads. Enforcement does not suspend paid workloads, but illegal use can end the account, and with it paid services, after review.' },
+    ],
+  },
+}
+
+export function LegalPage({ doc }: { doc: 'terms' | 'privacy' | 'aup' }) {
+  const d = LEGAL_DOCS[doc]
+  return (
+    <div data-testid={`legal-${doc}`}>
+      <div className="card">
+        <h3>{d.title}</h3>
+        <p className="sub">
+          <b>Template text.</b> These pages state the rules exactly as the platform implements them today (the
+          one-number rule: if a figure here ever disagrees with the panel, the panel is wrong and must be fixed).
+          The owner must have the final text reviewed and adopted before public launch.
+        </p>
+        {d.sections.map((s) => (
+          <div key={s.h} style={{ marginTop: 14 }}>
+            <h4 style={{ margin: '0 0 4px' }}>{s.h}</h4>
+            <p className="sub" style={{ color: 'var(--text)' }}>{s.p}</p>
+          </div>
+        ))}
+      </div>
     </div>
   )
 }

@@ -306,6 +306,83 @@ export interface VMTemplateInfo {
   default_disk_mb: number
 }
 
+/** Phase 8: a support ticket (thread header). Attachments are out
+ * of scope; appeals link a standing entry by id. */
+export interface TicketInfo {
+  id: string
+  owner_username?: string
+  subject: string
+  category: string // general | billing | technical | suspension_appeal | other
+  status: string // open | awaiting_staff | awaiting_user | resolved | closed
+  standing_entry_id?: number
+  message_count: number
+  unread_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface TicketMessage {
+  id: number
+  author_role: string // user | admin
+  author_username?: string
+  body: string
+  created_at: string
+}
+
+/** Phase 8: one row of the admin console's account overview — the
+ * same Pool read model the user sees, plus balances and state. */
+export interface AdminAccountRow {
+  id: string
+  username: string
+  role: string
+  tier: string
+  review_state?: string
+  discord_linked: boolean
+  pool: Pool
+  balances: Record<string, number>
+  suspended: boolean
+  suspension_level?: number
+  suspension_ends_at?: string
+  workloads: number
+  open_tickets: number
+  created_at: string
+}
+
+export interface PlatformStats {
+  accounts: number
+  admins: number
+  suspended_accounts: number
+  open_tickets: number
+  workloads_by_kind: Record<string, number>
+  workloads_by_state: Record<string, number>
+  nodes_total: number
+  nodes_online: number
+  ledger_totals: Record<string, number>
+  ledger_entries: number
+}
+
+export interface AdminAuditEntry {
+  id: number
+  account_id: string
+  username?: string
+  actor_id: string
+  action: string
+  detail: string
+  created_at: string
+}
+
+/** Phase 8: the PUBLIC status read model — aggregates only. */
+export interface StatusInfo {
+  status: string
+  time: string
+  nodes_total: number
+  nodes_online: number
+  nodes_by_driver: Record<string, number>
+  workloads_total: number
+  workloads_running: number
+  workloads_by_state: Record<string, number>
+}
+
 export interface NodeInfo {
   id: string
   name: string
@@ -428,4 +505,29 @@ export const api = {
     req<{ snapshot: SnapshotInfo; idempotent_replay: boolean }>('POST', `/api/workloads/${id}/snapshots`, { name, idempotency_key }),
   restoreSnapshot: (id: string, snapId: string) => req<SnapshotInfo>('POST', `/api/workloads/${id}/snapshots/${snapId}/restore`),
   deleteSnapshot: (id: string, snapId: string) => req('DELETE', `/api/workloads/${id}/snapshots/${snapId}`),
+
+  // Phase 8 — support tickets, admin console, public status.
+  tickets: () => req<{ tickets: TicketInfo[]; unread_total: number }>('GET', '/api/tickets'),
+  ticket: (id: string) => req<{ ticket: TicketInfo; messages: TicketMessage[] }>('GET', `/api/tickets/${id}`),
+  createTicket: (b: { subject: string; category: string; standing_entry_id?: number; body: string }) =>
+    req<TicketInfo>('POST', '/api/tickets', b),
+  replyTicket: (id: string, body: string) =>
+    req<{ ticket: TicketInfo; message: TicketMessage }>('POST', `/api/tickets/${id}/reply`, { body }),
+  ticketStatus: (id: string, status: string) => req<TicketInfo>('POST', `/api/tickets/${id}/status`, { status }),
+  ticketsUnread: () => req<{ unread: number }>('GET', '/api/tickets/unread'),
+  adminTickets: (status?: string) =>
+    req<{ tickets: TicketInfo[] }>('GET', `/api/admin/tickets${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+  adminOverview: () => req<{ stats: PlatformStats; accounts: AdminAccountRow[] }>('GET', '/api/admin/overview'),
+  adminAudit: (params: { account?: string; action?: string; from?: string; to?: string }) => {
+    const q = new URLSearchParams()
+    for (const [k, v] of Object.entries(params)) if (v) q.set(k, v)
+    const s = q.toString()
+    return req<{ audit: AdminAuditEntry[] }>('GET', `/api/admin/audit${s ? `?${s}` : ''}`)
+  },
+  adminGrant: (b: { username: string; currency: string; amount: number; reason: string; idempotency_key: string }) =>
+    req<{ entry: LedgerEntry; idempotent_replay: boolean }>('POST', '/api/admin/ledger/grant', b),
+  adminFlag: (id: string, reason: string) => req<Suspension>('POST', `/api/admin/accounts/${id}/flag`, { reason }),
+  adminLift: (id: string) => req<Account>('POST', `/api/admin/accounts/${id}/lift`),
+  adminReview: (id: string, action: string) => req<Account>('POST', `/api/admin/accounts/${id}/review`, { action }),
+  status: () => req<StatusInfo>('GET', '/api/status'),
 }

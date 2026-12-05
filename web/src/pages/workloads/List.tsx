@@ -1,12 +1,13 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowDown, ArrowUp, Boxes, CirclePause, Hourglass, Plus, Search } from 'lucide-react'
-import { api, formatRuntime, type Workload } from '../../api'
+import { api, formatRuntime, type PlatformInfo, type Workload } from '../../api'
 import { useApp } from '../../app/AppContext'
 import { useToast } from '../../app/Toasts'
 import { EmptyState, PageHeader, SkeletonRows, StateBadge, eur, fmtDate } from '../../app/ui'
 import { PaginationControls, useServerPagination } from '../../app/pagination'
 import Banners from '../../components/Banners'
+import { Meter } from '../../components/PoolMeters'
 
 type SortKey = 'name' | 'created' | 'size'
 const KIND_FILTERS = [
@@ -72,6 +73,10 @@ export function WorkloadNotices({ w }: { w: Workload }) {
 export default function WorkloadListPage() {
   const { workloads, pool, refresh } = useApp()
   const { toast } = useToast()
+  const [platform, setPlatform] = useState<PlatformInfo | null>(null)
+  useEffect(() => {
+    api.platform().then(setPlatform).catch(() => {})
+  }, [])
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState<string>('all')
   const [stateFilter, setStateFilter] = useState('')
@@ -157,6 +162,23 @@ export default function WorkloadListPage() {
         }
       />
       <Banners slot="start" />
+      {pool && (
+        <section className="card pool-band" data-testid="pool-band" aria-label="Package usage">
+          <div className="pool-band-head">
+            <h4 className="section-title">Package usage</h4>
+            <span className="badge" data-testid="workload-quota">
+              {platform && platform.max_workloads_per_account > 0
+                ? `${workloads.length} / ${platform.max_workloads_per_account} workloads`
+                : `${workloads.length} workload${workloads.length === 1 ? '' : 's'}`}
+            </span>
+          </div>
+          <div className="pool-band-meters">
+            <Meter label="CPU" used={pool.used_cpu_percent} total={pool.total_cpu_percent} unit="%" />
+            <Meter label="Memory" used={pool.used_ram_mb} total={pool.total_ram_mb} unit="MB" />
+            <Meter label="Disk" used={pool.used_disk_mb} total={pool.total_disk_mb} unit="MB" />
+          </div>
+        </section>
+      )}
       {!pool ? (
         <SkeletonRows rows={5} />
       ) : workloads.length === 0 ? (

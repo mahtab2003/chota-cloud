@@ -102,13 +102,16 @@ describe('Workload create validation (redesign)', () => {
     const calls: string[] = []
     stubCatalogues(calls)
     renderPage(<WorkloadCreatePage />, { app: { ...baseApp(), pool: POOL } })
-    fireEvent.change(screen.getByLabelText(/Kind/), { target: { value: 'game' } })
-    const picker = await screen.findByTestId('template-picker')
-    fireEvent.change(picker, { target: { value: 'minecraft-paper' } })
-    fireEvent.change(screen.getByLabelText(/Name/), { target: { value: 'mc' } })
+    // Altare wizard: pick the template card, walk to Resources,
+    // open Custom and drop RAM below the template minimum.
+    fireEvent.click(await screen.findByTestId('software-card-game:minecraft-paper'))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(screen.getByTestId('size-card-custom'))
     fireEvent.change(screen.getByLabelText(/RAM MB/), { target: { value: '256' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create workload' }))
-    expect(await screen.findByText(/Template minimum is 512 MB RAM/)).toBeTruthy()
+    // Shown both as the field error and in the summary rail's error list.
+    expect((await screen.findAllByText(/Template minimum is 512 MB RAM/)).length).toBeGreaterThan(0)
     expect(calls).toEqual([])
   })
 })

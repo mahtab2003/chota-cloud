@@ -115,6 +115,12 @@ describe('WorkloadCreatePage paid builder (Phase 7)', () => {
     stubCatalogues()
     renderPage(<WorkloadCreatePage />, { app: { ...baseApp(), balances: { funds: 1000 } } })
     fireEvent.click(screen.getByTestId('paid-toggle'))
+    // Altare wizard: pick the custom app, walk to Resources, open
+    // the Custom size inputs — the summary rail price follows.
+    fireEvent.click(await screen.findByTestId('software-card-custom:app'))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(screen.getByTestId('size-card-custom'))
     const cpu = screen.getByLabelText(/CPU %/) as HTMLInputElement
     fireEvent.change(cpu, { target: { value: '200' } })
     const price = await screen.findByTestId('paid-price')

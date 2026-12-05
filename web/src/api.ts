@@ -288,6 +288,8 @@ export interface TemplateInfo {
   default_cpu_percent: number
   default_ram_mb: number
   default_disk_mb: number
+  /** Altare pass: wizard category (games | languages | databases). */
+  category?: string
   /** Hardening: admin catalogue rows carry the enabled flag. */
   enabled?: boolean
 }
@@ -308,8 +310,49 @@ export interface VMTemplateInfo {
   default_cpu_percent: number
   default_ram_mb: number
   default_disk_mb: number
+  /** Altare pass: wizard category (always machines). */
+  category?: string
   /** Hardening: admin catalogue rows carry the enabled flag. */
   enabled?: boolean
+}
+
+/** Altare pass: a node as the create wizard may see it — registry
+ * facts only, never endpoints or secrets. */
+export interface PublicNode {
+  id: string
+  name: string
+  driver: string
+  status: string
+  location: string
+}
+
+export interface EnforcedLimits {
+  cpu_percent: number
+  ram_mb: number
+  disk_mb: number
+  swap_mb: number
+  pids_limit: number
+}
+
+/** Altare pass: GET /api/platform — wizard + list-header facts. */
+export interface PlatformInfo {
+  strict_enabled: boolean
+  default_region: string
+  max_workloads_per_account: number
+  lxc_caps: EnforcedLimits
+  docker_caps: EnforcedLimits
+  nodes: PublicNode[]
+}
+
+/** Altare pass: GET /api/workloads/{id}/limits — reserved vs the
+ * engine's live read-back. */
+export interface WorkloadLimitsView {
+  workload_id: string
+  strict: boolean
+  dedicated: boolean
+  reserved: EnforcedLimits
+  enforced?: EnforcedLimits
+  enforced_note?: string
 }
 
 /** Phase 8: a support ticket (thread header). Attachments are out
@@ -404,6 +447,8 @@ export interface NodeInfo {
   used_ram_mb: number
   used_disk_mb: number
   running_count: number
+  /** Altare pass: region label shown by the create wizard. */
+  location?: string
   status: 'online' | 'offline'
   last_heartbeat_at?: string
   created_at: string
@@ -565,8 +610,10 @@ export const api = {
     req<Workload>('PUT', `/api/workloads/${id}`, b),
   templates: () => req<{ templates: TemplateInfo[] }>('GET', '/api/templates'),
   vmTemplates: () => req<{ vm_templates: VMTemplateInfo[] }>('GET', '/api/vm-templates'),
-  createWorkload: (b: { name: string; kind: string; cpu_percent: number; ram_mb: number; disk_mb: number; driver?: string; template_id?: string; ci_user?: string; ci_password?: string; ssh_keys?: string; paid?: boolean }) =>
+  createWorkload: (b: { name: string; kind: string; cpu_percent: number; ram_mb: number; disk_mb: number; driver?: string; template_id?: string; ci_user?: string; ci_password?: string; ssh_keys?: string; paid?: boolean; node_id?: string }) =>
     req<Workload>('POST', '/api/workloads', b),
+  platform: () => req<PlatformInfo>('GET', '/api/platform'),
+  workloadLimits: (id: string) => req<WorkloadLimitsView>('GET', `/api/workloads/${id}/limits`),
   nodes: () => req<{ nodes: NodeInfo[] }>('GET', '/api/admin/nodes'),
   nodesPaged: (page: number, pageSize: number) =>
     req<{ nodes: NodeInfo[]; total: number; page: number; page_size: number }>(
@@ -728,7 +775,7 @@ export const api = {
   adminDeleteAccount: (id: string) => req('DELETE', `/api/admin/accounts/${id}`),
   adminUpdateNode: (
     id: string,
-    b: { name: string; endpoint: string; pve_node: string; capacity_cpu_percent: number; capacity_ram_mb: number; capacity_disk_mb: number },
+    b: { name: string; endpoint: string; pve_node: string; capacity_cpu_percent: number; capacity_ram_mb: number; capacity_disk_mb: number; location?: string },
   ) => req<NodeInfo>('PUT', `/api/admin/nodes/${id}`, b),
   adminDeleteNode: (id: string) => req('DELETE', `/api/admin/nodes/${id}`),
   adminFraud: () => req<{ fraud: FraudRow[] }>('GET', '/api/admin/fraud'),

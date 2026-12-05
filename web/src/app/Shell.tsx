@@ -257,7 +257,15 @@ export default function Shell({ children }: { children?: ReactNode }) {
     { to: '/admin/store-items', label: 'Store items', icon: Store },
     { to: '/admin/fraud', label: 'Fraud', icon: ShieldCheck },
   ]
-  const bottomNav = account.role === 'admin' ? [...mainNav.slice(0, 6), ...adminNav.slice(0, 1)] : mainNav
+  // Mobile bottom bar: EXACTLY five tabs (owner spec) — Home,
+  // Workloads, Claims, Wallet, and Menu, which opens the offcanvas
+  // drawer carrying everything else (admin included).
+  const bottomNav: NavEntry[] = [
+    { to: '/', label: 'Home', icon: LayoutDashboard, end: true },
+    { to: '/workloads', label: 'Workloads', icon: Boxes },
+    { to: '/claims', label: 'Claims', icon: Gift },
+    { to: '/wallet', label: 'Wallet', icon: Wallet },
+  ]
 
   const navList = (entries: NavEntry[], onNavigate?: () => void) => (
     <>
@@ -406,16 +414,28 @@ export default function Shell({ children }: { children?: ReactNode }) {
         </main>
       </div>
 
-      <nav className="bottom-nav" aria-label="Mobile">
+      <nav className="bottom-nav" aria-label="Mobile" data-testid="bottom-nav">
         {bottomNav.map((n) => (
           <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => (isActive ? 'active' : '')}>
             <span className="tab-icon">
               <n.icon size={21} strokeWidth={2} aria-hidden="true" />
             </span>
             {n.label}
-            {n.badge !== undefined && n.badge > 0 && <span className="nav-badge">{n.badge}</span>}
           </NavLink>
         ))}
+        <button
+          type="button"
+          className="bottom-nav-menu"
+          aria-label="Menu"
+          aria-expanded={drawerOpen}
+          aria-controls="mobile-drawer"
+          onClick={() => setDrawerOpen(true)}
+        >
+          <span className="tab-icon">
+            <Menu size={21} strokeWidth={2} aria-hidden="true" />
+          </span>
+          Menu
+        </button>
       </nav>
     </div>
   )

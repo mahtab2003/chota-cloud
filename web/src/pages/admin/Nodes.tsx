@@ -13,13 +13,14 @@ interface NodeForm {
   capacity_cpu_percent: number
   capacity_ram_mb: number
   capacity_disk_mb: number
+  location: string
 }
 
 function formOf(n: NodeInfo): NodeForm {
   return {
     name: n.name, endpoint: n.endpoint ?? '', pve_node: n.pve_node ?? '',
     capacity_cpu_percent: n.capacity_cpu_percent, capacity_ram_mb: n.capacity_ram_mb,
-    capacity_disk_mb: n.capacity_disk_mb,
+    capacity_disk_mb: n.capacity_disk_mb, location: n.location ?? '',
   }
 }
 
@@ -107,7 +108,7 @@ export default function NodesPage() {
                         : n.driver === 'agent'
                           ? `${n.endpoint ?? ''} · Docker node agent`
                           : 'in-process dev driver'}{' '}
-                      · {n.running_count} running · last heartbeat{' '}
+                      {n.location ? ` · ${n.location}` : ''} · {n.running_count} running · last heartbeat{' '}
                       {n.last_heartbeat_at ? new Date(n.last_heartbeat_at).toLocaleTimeString() : 'never'}
                     </p>
                   </div>
@@ -164,6 +165,10 @@ export default function NodesPage() {
                       {num('Capacity CPU %', 'capacity_cpu_percent')}
                       {num('Capacity RAM MB', 'capacity_ram_mb')}
                       {num('Capacity disk MB', 'capacity_disk_mb')}
+                      <label className="field">
+                        <span className="field-label">Location (region)</span>
+                        <input className="input" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} placeholder="e.g. Frankfurt, Germany" />
+                      </label>
                     </div>
                     <div className="row-actions" style={{ marginTop: 10 }}>
                       <button className="btn btn-primary btn-sm" type="submit" disabled={busy}>

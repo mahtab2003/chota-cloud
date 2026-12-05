@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { Ban, Play, RotateCw, Square, Trash2 } from 'lucide-react'
-import { api, engineLabel } from '../../api'
+import { Ban, Play, RotateCw, ShieldCheck, Square, Trash2 } from 'lucide-react'
+import { api, engineLabel, type WorkloadLimitsView } from '../../api'
 import { useApp } from '../../app/AppContext'
 import { useToast } from '../../app/Toasts'
 import { ErrorState, LoadingState, PageHeader, StateBadge, fmtDateTime } from '../../app/ui'
@@ -248,6 +248,7 @@ export default function WorkloadDetailPage() {
             )}
           </div>
         </div>
+        <LimitsSection workloadId={w.id} kind={w.kind} />
       </div>
       )}
 
@@ -356,5 +357,70 @@ export default function WorkloadDetailPage() {
         </div>
       )}
     </>
+  )
+}
+
+/** Altare Part B: reserved vs enforced limits. Enforced values are
+ * a live read-back from the engine (LXC config / Docker inspect /
+ * mock record); when the driver cannot report them, the API says so
+ * and this section shows the note instead of invented numbers. */
+function LimitsSection({ workloadId, kind }: { workloadId: string; kind: string }) {
+  const [view, setView] = useState<WorkloadLimitsView | null>(null)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let live = true
+    api
+      .workloadLimits(workloadId)
+      .then((v) => live && setView(v))
+      .catch(() => live && setFailed(true))
+    return () => {
+      live = false
+    }
+  }, [workloadId])
+  if (failed) return null
+  const r = view?.reserved
+  const e = view?.enforced
+  const row = (label: string, reserved: string, enforced?: string) => (
+    <div className="di">
+      <div className="dk">{label}</div>
+      <div className="dv">
+        {reserved}
+        {enforced !== undefined && <> · enforced {enforced}</>}
+      </div>
+    </div>
+  )
+  return (
+    <div className="section" data-testid="limits-section">
+      <h4 className="section-title">
+        <ShieldCheck size={16} aria-hidden="true" /> Limits
+        {view?.dedicated && (
+          <span className="badge" data-testid="dedicated-badge" style={{ marginLeft: 8 }}>
+            Dedicated
+          </span>
+        )}
+      </h4>
+      {!view || !r ? (
+        <p className="sub" style={{ marginTop: 8 }}>Loading limits…</p>
+      ) : (
+        <>
+          <div className="dl" style={{ marginTop: 10 }}>
+            {row('CPU', `${r.cpu_percent}%`, e ? `${e.cpu_percent}%` : undefined)}
+            {row('Memory', `${r.ram_mb} MB`, e ? `${e.ram_mb} MB` : undefined)}
+            {row('Disk', `${r.disk_mb} MB`, e ? `${e.disk_mb} MB` : undefined)}
+            {kind === 'container' && row('Swap', `${r.swap_mb} MB`, e ? `${e.swap_mb} MB` : undefined)}
+            {kind === 'game' && row('Swap headroom', '0 MB (MemorySwap = Memory)', e ? `${e.swap_mb} MB` : undefined)}
+            {kind === 'game' && row('Process limit', r.pids_limit > 0 ? `${r.pids_limit}` : 'engine default', e ? `${e.pids_limit}` : undefined)}
+          </div>
+          <p className="sub" style={{ marginTop: 8 }}>
+            {view.dedicated
+              ? 'Dedicated allocation: the engine caps equal the reservation — no burst above it — and a compliance worker re-reads them and corrects drift.'
+              : view.strict
+                ? 'Strict caps apply to LXC containers and Docker applications; this kind is pool-reserved only.'
+                : 'Strict limit enforcement is currently disabled platform-wide.'}
+            {view.enforced_note && <> Read-back: {view.enforced_note}.</>}
+          </p>
+        </>
+      )}
+    </div>
   )
 }

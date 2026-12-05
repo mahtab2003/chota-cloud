@@ -328,6 +328,12 @@ func (s *seeder) seed() error {
 	if err != nil {
 		return step("register demo node", err)
 	}
+	// Altare pass: the wizard's Region & Node step groups nodes by
+	// their location label; the demo node is simulated, and says so.
+	if _, err = s.svc.UpdateNode(s.demoAdmin, node.ID, node.Name, node.Endpoint, node.PVENode,
+		node.CapacityCPU, node.CapacityRAMMB, node.CapacityDiskMB, "Frankfurt, Germany (simulated)"); err != nil {
+		return step("demo node location", err)
+	}
 	s.node = node
 	if err = s.beat(0, 0, 0, 0); err != nil {
 		return step("demo node heartbeat", err)

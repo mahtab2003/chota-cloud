@@ -69,18 +69,23 @@ describe('WorkloadCreatePage VM template picker (Phase 4)', () => {
 
   it('shows the VM template picker for vm kind and applies template defaults', async () => {
     renderPage(<WorkloadCreatePage />)
-    expect(screen.queryByTestId('vm-template-picker')).toBeNull()
-    fireEvent.change(screen.getByLabelText(/Kind/), { target: { value: 'vm' } })
-    const picker = await screen.findByTestId('vm-template-picker')
-    fireEvent.change(picker, { target: { value: 'debian-13' } })
-    // Template info line names the node-side template VMID.
-    expect(await screen.findByText(/template VMID/)).toBeTruthy()
-    expect(screen.getByText('9001')).toBeTruthy()
+    // No VM flow (and no cloud-init fields) before a VM is picked.
+    expect(screen.queryByLabelText(/Cloud-init user/)).toBeNull()
+    // Altare wizard: the VM template is a software card on step 1.
+    fireEvent.click(await screen.findByTestId('software-card-vm:debian-13'))
+    // Template info names the node-side template VMID.
+    expect((await screen.findAllByText(/template VMID/)).length).toBeGreaterThan(0)
+    expect((await screen.findAllByText(/9001/)).length).toBeGreaterThan(0)
+    // Resources (step 3): Custom size fields carry the template defaults.
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(screen.getByTestId('size-card-custom'))
     const ram = screen.getByLabelText(/RAM MB/) as HTMLInputElement
     expect(ram.value).toBe('512')
     const disk = screen.getByLabelText(/Disk MB/) as HTMLInputElement
     expect(disk.value).toBe('5120')
-    // Cloud-init fields are part of the VM create flow.
+    // Cloud-init fields are part of the VM create flow (step 4).
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     expect(screen.getByLabelText(/Cloud-init user/)).toBeTruthy()
     expect(screen.getByLabelText(/SSH public keys/)).toBeTruthy()
   })

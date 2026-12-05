@@ -71,16 +71,19 @@ describe('WorkloadCreatePage template picker (Phase 3)', () => {
 
   it('applies template defaults and minimums to the size fields', async () => {
     renderPage(<WorkloadCreatePage />)
-    fireEvent.change(screen.getByLabelText(/Kind/), { target: { value: 'game' } })
-    const picker = await screen.findByTestId('template-picker')
-    fireEvent.change(picker, { target: { value: 'minecraft-paper' } })
-    // Template info line names the image it will run.
-    expect(await screen.findByText(/itzg\/minecraft-server:latest/)).toBeTruthy()
+    // Altare wizard: the template is a software card on step 1.
+    fireEvent.click(await screen.findByTestId('software-card-game:minecraft-paper'))
+    // Template info names the image it will run (card blurb + detail line).
+    expect((await screen.findAllByText(/itzg\/minecraft-server:latest/)).length).toBeGreaterThan(0)
+    // Walk to Resources (step 3) and open the Custom size inputs.
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(screen.getByTestId('size-card-custom'))
     const ram = screen.getByLabelText(/RAM MB/) as HTMLInputElement
     expect(ram.value).toBe('1024')
     const cpu = screen.getByLabelText(/CPU %/) as HTMLInputElement
     expect(cpu.value).toBe('50')
-    // Dropping below the template minimum is an inline validation error.
+    // The size field's minimum is the template minimum.
     fireEvent.change(ram, { target: { value: '256' } })
     expect(ram.getAttribute('min')).toBe('512')
   })

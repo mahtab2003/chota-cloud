@@ -190,9 +190,38 @@ quota being off by default.
   (both themes), settings, wizard sandboxes, mobile dashboard,
   mobile workloads, drawer, admin OS tab.
 
-## Live verification (preview)
+## Live verification (preview, 2026-12-05)
 
-_(filled in after the redeploy below)_
+Redeployed to `~/scp-preview/` on 129.225.123.251: new API binary
+(md5 `baac2cb7736bb45082bcdb155610ed92`, matches the local build) +
+new web dist; previous artefacts kept as `bin/scp-server.pre-design4.bak`
+and `web.pre-design4.bak`. **Only `scp-preview` was restarted**;
+`scp-agent`, `scp-fakedocker`, `scp-tunnel` untouched and active;
+database preserved. Verified from the VPS (this VM's egress IP gets a
+Cloudflare 403 at the tunnel edge — known quirk):
+
+- Public URL **200**; `/healthz` ok; all four services active.
+- The app's own seeding added the catalogue on boot: `GET
+  /api/os-templates` as demo-user returns **9 entries** with both
+  image refs; the admin OS tab shows the same 9 rows.
+- Quota: the preview DB held the old stored value, set to **25** via
+  `PUT /api/admin/config/limits.max_workloads_per_account` (admin
+  API, audit-logged); `GET /api/platform` now reports 25 and the
+  demo node **online**.
+- **Sandbox create with a chosen OS works live**: fresh account →
+  create with `template_id=os-debian-13` and zero sizes → 201 with
+  OS defaults (50/512/4096), `image=debian:13`,
+  `lxc_template=local:vztmpl/debian-13-standard_13.1-1_amd64.tar.zst`,
+  driver mock. (For demo-user the same call correctly 409s — its
+  seeded workloads already reserve 100% of its CPU pool.)
+- **Over-limit create rejected live**: 200% CPU container on the
+  starter pool → **409** `pool over-allocation on cpu`; negative-size
+  payload → **400**.
+- **Quota proven live**: quota temporarily set to 3 → fresh account
+  creates 3 tiny containers, the **4th is refused** ("workload quota
+  reached: this account may hold at most 3 workloads"); quota
+  restored to 25 and re-verified; both throwaway proof accounts and
+  their workloads deleted afterwards.
 
 ## Honest limits
 

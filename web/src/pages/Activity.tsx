@@ -1,8 +1,7 @@
-import { useEffect, useState } from 'react'
 import { Activity } from 'lucide-react'
 import { api } from '../api'
 import { EmptyState, LoadingState, PageHeader, fmtDateTime } from '../app/ui'
-import { PaginationControls, usePagination } from '../app/pagination'
+import { PaginationControls, useServerPagination } from '../app/pagination'
 
 interface AuditRow {
   id: number
@@ -11,14 +10,17 @@ interface AuditRow {
   created_at: string
 }
 
-/** Activity (redesign): the account's own audit log, paginated. */
+/** Activity: the account's own audit log, server-paginated
+ * (GET /api/audit?page=&page_size=, total drives the controls). */
 export default function ActivityPage() {
-  const [rows, setRows] = useState<AuditRow[] | null>(null)
-  useEffect(() => {
-    api.audit().then((r) => setRows(r.audit)).catch(() => setRows([]))
-  }, [])
-  const pager = usePagination(rows ?? [], 25)
-  if (!rows) return <LoadingState label="Loading activity…" />
+  const pager = useServerPagination<AuditRow>(async (page, pageSize) => {
+    const r = await api.auditPaged(page, pageSize)
+    return { items: r.items as AuditRow[], total: r.total }
+  }, [], 25)
+  if (pager.loading && pager.pageItems.length === 0 && pager.total === 0) {
+    return <LoadingState label="Loading activity…" />
+  }
+  const rows = pager.pageItems
   return (
     <>
       <PageHeader title="Activity" sub="Your account's audit log — every action the platform recorded for you." />
@@ -37,7 +39,7 @@ export default function ActivityPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {pager.pageItems.map((r) => (
+                  {rows.map((r) => (
                     <tr key={r.id}>
                       <td data-label="When">{fmtDateTime(r.created_at)}</td>
                       <td data-label="Action" className="mono">

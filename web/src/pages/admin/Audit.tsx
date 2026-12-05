@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
 import { ChevronDown, ChevronRight, ScrollText } from 'lucide-react'
 import { api, type AdminAuditEntry } from '../../api'
 import { EmptyState, PageHeader, fmtDateTime } from '../../app/ui'
-import { PaginationControls, usePagination } from '../../app/pagination'
+import { PaginationControls, useServerPagination } from '../../app/pagination'
 
 /** Parse a change detail into before/after rows. The hardening
  * phase's configuration API will write config / role / reward
@@ -29,17 +29,19 @@ export default function AdminAuditPage() {
   const [aAction, setAAction] = useState('')
   const [aFrom, setAFrom] = useState('')
   const [aTo, setATo] = useState('')
-  const [rows, setRows] = useState<AdminAuditEntry[] | null>(null)
   const [openId, setOpenId] = useState<number | null>(null)
 
-  const load = useCallback(() => {
-    api
-      .adminAudit({ account: aAccount, action: aAction, from: aFrom, to: aTo })
-      .then((r) => setRows(r.audit))
-      .catch(() => setRows([]))
-  }, [aAccount, aAction, aFrom, aTo])
-  useEffect(load, [load])
-  const pager = usePagination(rows ?? [], 25)
+  // Server-side pagination: filters + page go to the API, `total`
+  // drives the controls.
+  const pager = useServerPagination<AdminAuditEntry>(
+    async (page, pageSize) => {
+      const r = await api.adminAudit({ account: aAccount, action: aAction, from: aFrom, to: aTo, page, page_size: pageSize })
+      return { items: r.audit, total: r.total ?? r.audit.length }
+    },
+    [aAccount, aAction, aFrom, aTo],
+    25,
+  )
+  const rows = pager.loading && pager.total === 0 && pager.pageItems.length === 0 ? null : pager.pageItems
 
   return (
     <div data-testid="admin-audit-page">
@@ -68,7 +70,7 @@ export default function AdminAuditPage() {
         </div>
         {rows === null ? (
           <p className="sub">Loading audit entries…</p>
-        ) : rows.length === 0 ? (
+        ) : rows.length === 0 && pager.total === 0 ? (
           <EmptyState icon={ScrollText} title="No audit entries match" text="Widen the filters, or wait for platform activity to record entries." />
         ) : (
           <>

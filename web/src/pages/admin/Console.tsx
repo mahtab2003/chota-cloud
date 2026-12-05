@@ -4,7 +4,7 @@ import { Boxes, Server, Ticket, Users, Wallet } from 'lucide-react'
 import { api, type AdminAccountRow, type PlatformStats, type TicketInfo } from '../../api'
 import { useToast } from '../../app/Toasts'
 import { LoadingState, PageHeader, Stat, eur, fmtDateTime } from '../../app/ui'
-import { PaginationControls, usePagination } from '../../app/pagination'
+import { PaginationControls, useServerPagination } from '../../app/pagination'
 import { TicketStatusBadge, categoryLabel } from '../tickets/shared'
 
 /** Admin console (redesign): platform stats, the account overview
@@ -16,7 +16,6 @@ import { TicketStatusBadge, categoryLabel } from '../tickets/shared'
 export default function AdminConsolePage() {
   const { toast } = useToast()
   const [stats, setStats] = useState<PlatformStats | null>(null)
-  const [accounts, setAccounts] = useState<AdminAccountRow[]>([])
   const [tab, setTab] = useState<'accounts' | 'tickets' | 'grants'>('accounts')
   const [busy, setBusy] = useState(false)
   // Grants form.
@@ -24,30 +23,44 @@ export default function AdminConsolePage() {
   const [gCurrency, setGCurrency] = useState('tokens')
   const [gAmount, setGAmount] = useState(500)
   const [gReason, setGReason] = useState('')
-  // Ticket queue.
-  const [queue, setQueue] = useState<TicketInfo[]>([])
+  // Ticket queue filter (server-side status + pagination).
   const [qStatus, setQStatus] = useState('')
+  // Create-account form + role catalogue.
+  const [roleNames, setRoleNames] = useState<string[]>(['user', 'admin'])
+  const [nUser, setNUser] = useState('')
+  const [nPass, setNPass] = useState('')
+  const [nRole, setNRole] = useState('user')
+  const [createError, setCreateError] = useState('')
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
 
-  const loadOverview = useCallback(() => {
+  useEffect(() => {
     api
-      .adminOverview()
+      .adminRoles()
       .then((r) => {
-        setStats(r.stats)
-        setAccounts(r.accounts)
+        if (r.roles.length > 0) setRoleNames(r.roles.map((x) => x.name))
       })
       .catch(() => {})
   }, [])
-  useEffect(loadOverview, [loadOverview])
 
-  const loadQueue = useCallback(() => {
-    api.adminTickets(qStatus || undefined).then((r) => setQueue(r.tickets)).catch(() => {})
-  }, [qStatus])
-  useEffect(() => {
-    if (tab === 'tickets') loadQueue()
-  }, [tab, loadQueue])
+  // Accounts: server-side pagination over /api/admin/overview.
+  const accountsPager = useServerPagination<AdminAccountRow>(async (page, pageSize) => {
+    const r = await api.adminOverviewPaged(page, pageSize)
+    setStats(r.stats)
+    return { items: r.accounts, total: r.total }
+  }, [])
+  const accounts = accountsPager.pageItems
+  const reloadAccounts = accountsPager.reload
+  const loadOverview = useCallback(() => reloadAccounts(), [reloadAccounts])
 
-  const accountsPager = usePagination(accounts, 10)
-  const queuePager = usePagination(queue, 10)
+  // Ticket queue: server-side status filter + pagination.
+  const queuePager = useServerPagination<TicketInfo>(
+    async (page, pageSize) => {
+      const r = await api.adminTickets(qStatus || undefined, page, pageSize)
+      return { items: r.tickets, total: r.total ?? r.tickets.length }
+    },
+    [qStatus, tab],
+  )
+  const queue = queuePager.pageItems
 
   const act = async (fn: () => Promise<unknown>, ok: string) => {
     setBusy(true)
@@ -115,6 +128,62 @@ export default function AdminConsolePage() {
       </div>
 
       {tab === 'accounts' && (
+        <>
+        <div className="card">
+          <div className="card-head">
+            <div className="ch-main">
+              <h3>Create account</h3>
+              <p className="sub">Creates an account directly with the chosen role (POST /api/admin/accounts). The password is set once here and never shown again.</p>
+            </div>
+          </div>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault()
+              setBusy(true)
+              setCreateError('')
+              try {
+                await api.adminCreateAccount({ username: nUser, password: nPass, role: nRole })
+                toast(`Account ${nUser} created with role ${nRole}.`)
+                setNUser('')
+                setNPass('')
+                loadOverview()
+              } catch (ex) {
+                setCreateError(ex instanceof Error ? ex.message : 'create failed')
+              } finally {
+                setBusy(false)
+              }
+            }}
+          >
+            <div className="form-grid">
+              <label className="field">
+                <span className="field-label">Username</span>
+                <input className="input" value={nUser} onChange={(e) => setNUser(e.target.value)} required autoComplete="off" />
+              </label>
+              <label className="field">
+                <span className="field-label">Password</span>
+                <input className="input" type="password" value={nPass} onChange={(e) => setNPass(e.target.value)} required autoComplete="new-password" />
+              </label>
+              <label className="field">
+                <span className="field-label">Role</span>
+                <select className="select" value={nRole} onChange={(e) => setNRole(e.target.value)} aria-label="New account role">
+                  {roleNames.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            {createError && (
+              <p className="field-error" role="alert" style={{ marginTop: 10 }}>{createError}</p>
+            )}
+            <div className="row-actions" style={{ marginTop: 12 }}>
+              <button className="btn btn-primary" type="submit" disabled={busy}>
+                Create account
+              </button>
+            </div>
+          </form>
+        </div>
         <div className="card">
           <div className="card-head">
             <div className="ch-main">
@@ -169,6 +238,31 @@ export default function AdminConsolePage() {
                     </td>
                     <td data-label="Actions">
                       <div className="row-actions">
+                        <select
+                          className="select"
+                          style={{ width: 'auto', minHeight: 30, padding: '2px 26px 2px 8px' }}
+                          value={r.role}
+                          disabled={busy}
+                          aria-label={`Role for ${r.username}`}
+                          onChange={(e) =>
+                            act(() => api.adminSetAccountRole(r.id, e.target.value), `${r.username} is now ${e.target.value}`)
+                          }
+                        >
+                          {roleNames.includes(r.role) ? roleNames.map((name) => (
+                            <option key={name} value={name}>
+                              {name}
+                            </option>
+                          )) : (
+                            <>
+                              <option value={r.role}>{r.role}</option>
+                              {roleNames.map((name) => (
+                                <option key={name} value={name}>
+                                  {name}
+                                </option>
+                              ))}
+                            </>
+                          )}
+                        </select>
                         {!r.suspended && r.role !== 'admin' && (
                           <button
                             type="button"
@@ -201,6 +295,30 @@ export default function AdminConsolePage() {
                             Clear review
                           </button>
                         )}
+                        {confirmDeleteId === r.id ? (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-danger"
+                              disabled={busy}
+                              onClick={() =>
+                                act(async () => {
+                                  await api.adminDeleteAccount(r.id)
+                                  setConfirmDeleteId(null)
+                                }, `${r.username} deleted`)
+                              }
+                            >
+                              Confirm delete
+                            </button>
+                            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setConfirmDeleteId(null)}>
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => setConfirmDeleteId(r.id)}>
+                            Delete
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -212,6 +330,7 @@ export default function AdminConsolePage() {
             <PaginationControls {...accountsPager} />
           </div>
         </div>
+        </>
       )}
 
       {tab === 'tickets' && (

@@ -4,7 +4,7 @@ import {
   ArrowLeft, ArrowRight, Banknote, Check, ChevronDown, Code2, Container, Cpu, Database,
   Gamepad2, HardDrive, MapPin, MemoryStick, Server, Sparkles,
 } from 'lucide-react'
-import { api, paidPriceCents, type PlatformInfo, type TemplateInfo, type VMTemplateInfo } from '../../api'
+import { api, paidPriceCents, type OSTemplateInfo, type PlatformInfo, type TemplateInfo, type VMTemplateInfo } from '../../api'
 import { useApp } from '../../app/AppContext'
 import { useToast } from '../../app/Toasts'
 import { Field, PageHeader, eur } from '../../app/ui'
@@ -80,12 +80,17 @@ const STEPS = ['Software', 'Region & Node', 'Resources', 'Name & Review'] as con
 const HARD_CAPS = { cpu: 1000, ram: 65536, disk: 102400 }
 
 export default function WorkloadCreatePage() {
-  const { pool, balances, suspension, refresh } = useApp()
+  const { pool, balances, suspension, refresh, workloads } = useApp()
   const { toast } = useToast()
   const navigate = useNavigate()
 
   const [step, setStep] = useState(1)
-  const [category, setCategory] = useState<string>('all')
+  // Deep-linkable category rail (Design4 quick-create widget):
+  // /workloads/new?cat=sandboxes opens the wizard on that rail.
+  const [category, setCategory] = useState<string>(() => {
+    const cat = new URLSearchParams(window.location.search).get('cat') ?? 'all'
+    return CATEGORIES.some((c) => c.id === cat) ? cat : 'all'
+  })
   const [itemKey, setItemKey] = useState('')
   const [nodeChoice, setNodeChoice] = useState('auto') // auto | mock | node id
   const [name, setName] = useState('')
@@ -105,10 +110,12 @@ export default function WorkloadCreatePage() {
 
   const [templates, setTemplates] = useState<TemplateInfo[]>([])
   const [vmTemplates, setVMTemplates] = useState<VMTemplateInfo[]>([])
+  const [osTemplates, setOSTemplates] = useState<OSTemplateInfo[]>([])
   const [platform, setPlatform] = useState<PlatformInfo | null>(null)
   useEffect(() => {
     api.templates().then((r) => setTemplates(r.templates)).catch(() => {})
     api.vmTemplates().then((r) => setVMTemplates(r.vm_templates)).catch(() => {})
+    api.osTemplates().then((r) => setOSTemplates(r.os_templates)).catch(() => {})
     api.platform().then(setPlatform).catch(() => {})
   }, [])
 
@@ -137,6 +144,19 @@ export default function WorkloadCreatePage() {
       category: 'sandboxes', icon: Container,
       mins: { cpu: 1, ram: 1, disk: 1 }, defaults: { cpu: 25, ram: 256, disk: 1024 },
     })
+    // Design4: the sandbox OS catalogue — one card per OS, sizes
+    // and minimums from the entry, image refs shown honestly for
+    // both engine paths (LXC vztmpl on Proxmox, OCI image ref).
+    for (const t of osTemplates) {
+      out.push({
+        key: `os:${t.id}`, kind: 'container', templateId: t.id, name: t.name,
+        blurb: t.docker_image,
+        detail: `${t.description} LXC template ${t.lxc_template} · image ${t.docker_image} · minimum ${t.min_cpu_percent}% CPU · ${t.min_ram_mb} MB RAM · ${t.min_disk_mb} MB disk.`,
+        category: 'sandboxes', icon: Container,
+        mins: { cpu: t.min_cpu_percent, ram: t.min_ram_mb, disk: t.min_disk_mb },
+        defaults: { cpu: t.default_cpu_percent, ram: t.default_ram_mb, disk: t.default_disk_mb },
+      })
+    }
     for (const t of vmTemplates) {
       out.push({
         key: `vm:${t.id}`, kind: 'vm', templateId: t.id, name: t.name,
@@ -154,7 +174,7 @@ export default function WorkloadCreatePage() {
       mins: { cpu: 1, ram: 1, disk: 1 }, defaults: { cpu: 25, ram: 256, disk: 1024 },
     })
     return out
-  }, [templates, vmTemplates])
+  }, [templates, vmTemplates, osTemplates])
 
   const item = items.find((i) => i.key === itemKey)
   const kind = item?.kind ?? 'container'
@@ -208,6 +228,12 @@ export default function WorkloadCreatePage() {
       return `Needs ${poolCost.disk} MB disk but only ${pool.total_disk_mb - pool.used_disk_mb} MB remains in your pool.`
     return ''
   }, [pool, paid, poolCost])
+
+  // Design4: the workload-count quota, mirrored from the platform
+  // info (the server enforces it inside the create lock — this is
+  // only so the button explains itself before the click).
+  const quotaReached =
+    !!platform && platform.max_workloads_per_account > 0 && workloads.length >= platform.max_workloads_per_account
 
   const errors = useMemo(() => {
     const e: Record<string, string> = {}
@@ -426,6 +452,11 @@ export default function WorkloadCreatePage() {
           </div>
         )}
         {suspension && <p className="sub" style={{ marginTop: 10 }}>Creation is blocked while the account is suspended.</p>}
+        {quotaReached && (
+          <p className="error-text" role="alert" style={{ marginTop: 10 }}>
+            Workload quota reached ({workloads.length} / {platform?.max_workloads_per_account}). Delete a workload before creating another — the server enforces this too.
+          </p>
+        )}
         <div className="ws-actions">
           <Link to="/workloads" className="btn">
             <ArrowLeft size={15} aria-hidden="true" /> Cancel
@@ -433,7 +464,7 @@ export default function WorkloadCreatePage() {
           <button
             type="button"
             className="btn btn-primary"
-            disabled={!!suspension || busy || !!overPool || (paid && (!paidAffordable || !paidStorageOK))}
+            disabled={!!suspension || busy || !!overPool || quotaReached || (paid && (!paidAffordable || !paidStorageOK))}
             onClick={submit}
           >
             {busy ? 'Creating…' : paid ? `Create paid — ${eur(paidPrice)} / month` : 'Create workload'}

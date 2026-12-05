@@ -156,7 +156,7 @@ export default function WorkloadListPage() {
       <PageHeader
         title="Workloads"
         actions={
-          <Link to="/workloads/new" className="btn btn-primary">
+          <Link to="/workloads/new" className="btn btn-primary hide-on-mobile">
             <Plus size={16} aria-hidden="true" /> New workload
           </Link>
         }
@@ -187,7 +187,7 @@ export default function WorkloadListPage() {
           title="No workloads yet"
           text="Create your first game server, container or VM."
           action={
-            <Link to="/workloads/new" className="btn btn-primary">
+            <Link to="/workloads/new" className="btn btn-primary hide-on-mobile">
               <Plus size={16} aria-hidden="true" /> Create workload
             </Link>
           }

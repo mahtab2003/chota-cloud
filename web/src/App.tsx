@@ -16,6 +16,7 @@ import MembershipPage from './pages/Membership'
 import StorePage from './pages/Store'
 import ClaimsPage from './pages/Claims'
 import StandingPage from './pages/Standing'
+import SettingsPage from './pages/Settings'
 import ActivityPage from './pages/Activity'
 import TicketListPage from './pages/tickets/List'
 import TicketCreatePage from './pages/tickets/Create'
@@ -113,6 +114,7 @@ export default function App() {
               <Route path="/claims" element={<ClaimsPage />} />
               <Route path="/standing" element={<StandingPage />} />
               <Route path="/activity" element={<ActivityPage />} />
+              <Route path="/settings" element={<SettingsPage />} />
               <Route path="/tickets" element={<TicketListPage />} />
               <Route path="/tickets/new" element={<TicketCreatePage />} />
               <Route path="/tickets/:id" element={<TicketDetailPage />} />

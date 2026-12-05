@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { LayoutTemplate } from 'lucide-react'
-import { api, type TemplateInfo, type VMTemplateInfo } from '../../api'
+import { api, type OSTemplateInfo, type TemplateInfo, type VMTemplateInfo } from '../../api'
 import { useToast } from '../../app/Toasts'
 import { EmptyState, LoadingState, PageHeader } from '../../app/ui'
 
@@ -20,6 +20,11 @@ const EMPTY_VM: VMTemplateInfo = {
   min_cpu_percent: 25, min_ram_mb: 512, min_disk_mb: 10240,
   default_cpu_percent: 50, default_ram_mb: 1024, default_disk_mb: 10240, enabled: true,
 }
+const EMPTY_OS: OSTemplateInfo = {
+  id: '', name: '', description: '', family: 'debian', lxc_template: '', docker_image: '',
+  min_cpu_percent: 25, min_ram_mb: 512, min_disk_mb: 2048,
+  default_cpu_percent: 50, default_ram_mb: 512, default_disk_mb: 4096, enabled: true,
+}
 
 function NumField({ label, value, onChange }: { label: string; value: number; onChange: (n: number) => void }) {
   return (
@@ -32,13 +37,15 @@ function NumField({ label, value, onChange }: { label: string; value: number; on
 
 export default function AdminTemplatesPage() {
   const { toast } = useToast()
-  const [tab, setTab] = useState<'game' | 'vm'>('game')
+  const [tab, setTab] = useState<'game' | 'vm' | 'os'>('game')
   const [games, setGames] = useState<TemplateInfo[] | null>(null)
   const [vms, setVms] = useState<VMTemplateInfo[] | null>(null)
+  const [oses, setOses] = useState<OSTemplateInfo[] | null>(null)
   const [gameForm, setGameForm] = useState<TemplateInfo | null>(null)
   const [gamePorts, setGamePorts] = useState('')
   const [gameEnv, setGameEnv] = useState('{}')
   const [vmForm, setVmForm] = useState<VMTemplateInfo | null>(null)
+  const [osForm, setOsForm] = useState<OSTemplateInfo | null>(null)
   const [formError, setFormError] = useState('')
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -46,10 +53,11 @@ export default function AdminTemplatesPage() {
   const load = useCallback(() => {
     api.adminTemplates().then((r) => setGames(r.templates)).catch(() => setGames([]))
     api.adminVMTemplates().then((r) => setVms(r.vm_templates)).catch(() => setVms([]))
+    api.adminOSTemplates().then((r) => setOses(r.os_templates)).catch(() => setOses([]))
   }, [])
   useEffect(load, [load])
 
-  if (!games || !vms) return <LoadingState label="Loading templates…" />
+  if (!games || !vms || !oses) return <LoadingState label="Loading templates…" />
 
   const openGame = (t: TemplateInfo | 'new') => {
     setFormError('')
@@ -58,12 +66,21 @@ export default function AdminTemplatesPage() {
     setGamePorts((f.container_ports ?? []).join(', '))
     setGameEnv(JSON.stringify(f.env ?? {}, null, 2))
     setVmForm(null)
+    setOsForm(null)
   }
   const openVm = (t: VMTemplateInfo | 'new') => {
     setFormError('')
     const f = t === 'new' ? EMPTY_VM : t
     setVmForm({ ...f, enabled: f.enabled ?? true })
     setGameForm(null)
+    setOsForm(null)
+  }
+  const openOs = (t: OSTemplateInfo | 'new') => {
+    setFormError('')
+    const f = t === 'new' ? EMPTY_OS : t
+    setOsForm({ ...f, enabled: f.enabled ?? true })
+    setGameForm(null)
+    setVmForm(null)
   }
 
   const saveGame = async (e: React.FormEvent) => {
@@ -116,10 +133,30 @@ export default function AdminTemplatesPage() {
     }
   }
 
-  const del = async (kind: 'game' | 'vm', id: string) => {
+  const saveOs = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!osForm) return
+    setBusy(true)
+    setFormError('')
+    try {
+      const exists = oses.some((v) => v.id === osForm.id)
+      if (exists) await api.updateOSTemplate(osForm.id, osForm)
+      else await api.createOSTemplate(osForm)
+      toast(`OS template ${osForm.id} saved.`)
+      setOsForm(null)
+      load()
+    } catch (ex) {
+      setFormError(ex instanceof Error ? ex.message : 'save failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const del = async (kind: 'game' | 'vm' | 'os', id: string) => {
     setBusy(true)
     try {
       if (kind === 'game') await api.deleteTemplate(id)
+      else if (kind === 'os') await api.deleteOSTemplate(id)
       else await api.deleteVMTemplate(id)
       toast(`Template ${id} deleted.`, 'info')
       setConfirmDelete(null)
@@ -132,7 +169,7 @@ export default function AdminTemplatesPage() {
     }
   }
 
-  const deleteCell = (kind: 'game' | 'vm', id: string) =>
+  const deleteCell = (kind: 'game' | 'vm' | 'os', id: string) =>
     confirmDelete === `${kind}:${id}` ? (
       <>
         <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => del(kind, id)}>
@@ -152,13 +189,14 @@ export default function AdminTemplatesPage() {
     <div data-testid="admin-templates-page">
       <PageHeader
         title="Templates"
-        sub="The workload catalogues: game/app templates (image, ports, env, size bounds) and VM templates (Proxmox template VMID, OS, size bounds). Disabled entries stay here but leave the create-page pickers."
+        sub="The workload catalogues: game/app templates (image, ports, env, size bounds), VM templates (Proxmox template VMID, OS, size bounds) and sandbox OS templates (LXC vztmpl + Docker image refs, size bounds). Disabled entries stay here but leave the create-page pickers."
       />
       <div className="tabs" role="tablist" aria-label="Template kinds">
         {(
           [
             ['game', 'Game / app templates'],
             ['vm', 'VM templates'],
+            ['os', 'Sandbox OS templates'],
           ] as const
         ).map(([t, label]) => (
           <button key={t} role="tab" aria-selected={tab === t} type="button" className="btn btn-sm" onClick={() => setTab(t)}>
@@ -169,9 +207,9 @@ export default function AdminTemplatesPage() {
         <button
           type="button"
           className="btn btn-sm btn-primary"
-          onClick={() => (tab === 'game' ? openGame('new') : openVm('new'))}
+          onClick={() => (tab === 'game' ? openGame('new') : tab === 'os' ? openOs('new') : openVm('new'))}
         >
-          New {tab === 'game' ? 'game' : 'VM'} template
+          New {tab === 'game' ? 'game' : tab === 'os' ? 'OS' : 'VM'} template
         </button>
       </div>
 
@@ -256,6 +294,53 @@ export default function AdminTemplatesPage() {
                             Edit
                           </button>
                           {deleteCell('vm', t.id)}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === 'os' && (
+        <div className="card">
+          {oses.length === 0 ? (
+            <EmptyState icon={LayoutTemplate} title="No OS templates" text="Create the first sandbox OS template." />
+          ) : (
+            <div className="table-wrap table-plain">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Template</th>
+                    <th>LXC template</th>
+                    <th>Docker image</th>
+                    <th>Defaults</th>
+                    <th>State</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {oses.map((t) => (
+                    <tr key={t.id}>
+                      <td data-label="Template" className="cell-main">
+                        <b>{t.name}</b> <span className="mono sub">{t.id}</span>
+                        <span className="sub" style={{ display: 'block' }}>{t.description}</span>
+                      </td>
+                      <td data-label="LXC template" className="mono">{t.lxc_template}</td>
+                      <td data-label="Docker image" className="mono">{t.docker_image}</td>
+                      <td data-label="Defaults">
+                        {t.default_cpu_percent}% CPU · {t.default_ram_mb} MB · {t.default_disk_mb} MB
+                      </td>
+                      <td data-label="State">{t.enabled === false ? 'disabled' : 'enabled'}</td>
+                      <td data-label="Actions">
+                        <div className="row-actions">
+                          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => openOs(t)}>
+                            Edit
+                          </button>
+                          {deleteCell('os', t.id)}
                         </div>
                       </td>
                     </tr>
@@ -366,6 +451,61 @@ export default function AdminTemplatesPage() {
             <div className="row-actions" style={{ marginTop: 12 }}>
               <button className="btn btn-primary" type="submit" disabled={busy}>Save VM template</button>
               <button className="btn" type="button" disabled={busy} onClick={() => setVmForm(null)}>Cancel</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {osForm && (
+        <div className="card">
+          <div className="card-head">
+            <div className="ch-main">
+              <h3>OS template — {osForm.id || 'new'}</h3>
+            </div>
+          </div>
+          <form onSubmit={saveOs}>
+            <div className="form-grid">
+              <label className="field">
+                <span className="field-label">Template id</span>
+                <input className="input" value={osForm.id} onChange={(e) => setOsForm({ ...osForm, id: e.target.value })} required />
+              </label>
+              <label className="field">
+                <span className="field-label">Name</span>
+                <input className="input" value={osForm.name} onChange={(e) => setOsForm({ ...osForm, name: e.target.value })} required />
+              </label>
+              <label className="field">
+                <span className="field-label">Description</span>
+                <input className="input" value={osForm.description} onChange={(e) => setOsForm({ ...osForm, description: e.target.value })} />
+              </label>
+              <label className="field">
+                <span className="field-label">Family</span>
+                <input className="input" value={osForm.family} onChange={(e) => setOsForm({ ...osForm, family: e.target.value })} />
+              </label>
+              <label className="field">
+                <span className="field-label">LXC template (Proxmox vztmpl ref)</span>
+                <input className="input" value={osForm.lxc_template} onChange={(e) => setOsForm({ ...osForm, lxc_template: e.target.value })} required />
+              </label>
+              <label className="field">
+                <span className="field-label">Docker image ref</span>
+                <input className="input" value={osForm.docker_image} onChange={(e) => setOsForm({ ...osForm, docker_image: e.target.value })} required />
+              </label>
+              <NumField label="Min CPU %" value={osForm.min_cpu_percent} onChange={(n) => setOsForm({ ...osForm, min_cpu_percent: n })} />
+              <NumField label="Min RAM MB" value={osForm.min_ram_mb} onChange={(n) => setOsForm({ ...osForm, min_ram_mb: n })} />
+              <NumField label="Min disk MB" value={osForm.min_disk_mb} onChange={(n) => setOsForm({ ...osForm, min_disk_mb: n })} />
+              <NumField label="Default CPU %" value={osForm.default_cpu_percent} onChange={(n) => setOsForm({ ...osForm, default_cpu_percent: n })} />
+              <NumField label="Default RAM MB" value={osForm.default_ram_mb} onChange={(n) => setOsForm({ ...osForm, default_ram_mb: n })} />
+              <NumField label="Default disk MB" value={osForm.default_disk_mb} onChange={(n) => setOsForm({ ...osForm, default_disk_mb: n })} />
+              <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <input type="checkbox" className="check switch" checked={osForm.enabled ?? true} onChange={(e) => setOsForm({ ...osForm, enabled: e.target.checked })} aria-label="OS template enabled" />
+                <span className="field-label" style={{ margin: 0 }}>Enabled</span>
+              </label>
+            </div>
+            {formError && (
+              <p className="field-error" role="alert" style={{ marginTop: 10 }}>{formError}</p>
+            )}
+            <div className="row-actions" style={{ marginTop: 12 }}>
+              <button className="btn btn-primary" type="submit" disabled={busy}>Save OS template</button>
+              <button className="btn" type="button" disabled={busy} onClick={() => setOsForm(null)}>Cancel</button>
             </div>
           </form>
         </div>

@@ -38,7 +38,7 @@ export default function TicketListPage() {
         title="Support tickets"
         sub="Replies appear here — there are no email notifications."
         actions={
-          <Link to="/tickets/new" className="btn btn-primary">
+          <Link to="/tickets/new" className="btn btn-primary hide-on-mobile">
             <Plus size={16} aria-hidden="true" /> New ticket
           </Link>
         }
@@ -51,7 +51,7 @@ export default function TicketListPage() {
           title="No tickets yet"
           text="Questions, billing problems, technical issues and suspension appeals all start here."
           action={
-            <Link to="/tickets/new" className="btn btn-primary">
+            <Link to="/tickets/new" className="btn btn-primary hide-on-mobile">
               <Plus size={16} aria-hidden="true" /> Open your first ticket
             </Link>
           }

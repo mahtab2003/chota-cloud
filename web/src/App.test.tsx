@@ -86,7 +86,7 @@ describe('Mobile offcanvas drawer', () => {
 
   async function openDrawer() {
     render(<App />)
-    const trigger = await screen.findByRole('button', { name: 'Open menu' })
+    const trigger = await screen.findByRole('button', { name: 'Menu' })
     fireEvent.click(trigger)
     const dialog = await screen.findByRole('dialog', { name: 'Navigation menu' })
     return { trigger, dialog }
@@ -117,7 +117,7 @@ describe('Mobile offcanvas drawer', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Menu' }))
     const dialog2 = await screen.findByRole('dialog', { name: 'Navigation menu' })
     fireEvent.click(within(dialog2).getByRole('button', { name: 'Close menu' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())

@@ -1,13 +1,13 @@
-// Design3 ("silk glass") tests: the dual-theme store (toggle flips
-// <html data-theme>, persists to localStorage under the same key
-// the index.html pre-paint script reads), the toggle inside the
-// shell, and the decluttered dashboard shape (one primary chart;
-// the state donut and wallet sparkline no longer live there).
+// Design3 ("silk glass") tests, updated for Design4: the theme is
+// a MODE (light/dark/system) persisted under the same localStorage
+// key the index.html pre-paint script reads, and its control lives
+// on the Settings page — the shell chrome carries no toggle. The
+// decluttered dashboard shape assertions live on (widgets now).
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import ThemeToggle from './app/ThemeToggle'
-import { setTheme } from './app/theme'
+import { getThemeMode, setTheme, setThemeMode } from './app/theme'
+import { ThemeControl } from './pages/Settings'
 import Shell from './app/Shell'
 import { AppContext } from './app/AppContext'
 import { baseApp, renderPage } from './test-utils'
@@ -24,17 +24,31 @@ describe('theme store', () => {
     document.documentElement.dataset.theme = 'dark'
   })
 
-  it('toggle flips data-theme and persists the choice', () => {
-    render(<ThemeToggle />)
-    const btn = screen.getByTestId('theme-toggle')
-    expect(btn.getAttribute('aria-label')).toBe('Switch to light mode')
-    fireEvent.click(btn)
+  it('defaults to system mode when nothing is stored', () => {
+    expect(getThemeMode()).toBe('system')
+  })
+
+  it('the Settings control pins light and dark, persisting the mode', () => {
+    render(<ThemeControl />)
+    const dark = screen.getByRole('button', { name: /Dark/ })
+    const light = screen.getByRole('button', { name: /Light/ })
+    fireEvent.click(light)
     expect(document.documentElement.dataset.theme).toBe('light')
     expect(localStorage.getItem('scp_theme')).toBe('light')
-    expect(screen.getByTestId('theme-toggle').getAttribute('aria-label')).toBe('Switch to dark mode')
-    fireEvent.click(btn)
+    expect(light.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(dark)
     expect(document.documentElement.dataset.theme).toBe('dark')
     expect(localStorage.getItem('scp_theme')).toBe('dark')
+    expect(dark.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('system mode stores "system" and resolves from the OS preference', () => {
+    setThemeMode('system')
+    expect(localStorage.getItem('scp_theme')).toBe('system')
+    expect(getThemeMode()).toBe('system')
+    // jsdom reports no light preference, so system resolves dark —
+    // the same fall-through the pre-paint script performs.
+    expect(document.documentElement.dataset.theme).toBe('dark')
   })
 
   it('a stored choice is what a fresh read reports (pre-paint contract)', () => {
@@ -43,24 +57,18 @@ describe('theme store', () => {
     // first paint; the runtime store must agree with it.
     expect(localStorage.getItem('scp_theme')).toBe('light')
     expect(document.documentElement.dataset.theme).toBe('light')
-    render(<ThemeToggle />)
-    expect(screen.getByTestId('theme-toggle').getAttribute('aria-label')).toBe('Switch to dark mode')
-  })
-
-  it('the labelled variant names the target mode', () => {
-    render(<ThemeToggle labelled />)
-    expect(screen.getByRole('button', { name: 'Switch to light mode' }).textContent).toContain('Light mode')
+    expect(getThemeMode()).toBe('light')
   })
 })
 
-describe('shell theme toggle', () => {
+describe('shell carries no theme toggle (Design4)', () => {
   afterEach(() => {
     cleanup()
     localStorage.clear()
     document.documentElement.dataset.theme = 'dark'
   })
 
-  it('the top bar carries a working toggle', () => {
+  it('neither top bar nor drawer renders a theme toggle; Settings is linked', () => {
     render(
       <AppContext.Provider
         value={baseApp({
@@ -74,9 +82,9 @@ describe('shell theme toggle', () => {
         </MemoryRouter>
       </AppContext.Provider>,
     )
-    fireEvent.click(screen.getByTestId('theme-toggle'))
-    expect(document.documentElement.dataset.theme).toBe('light')
-    expect(localStorage.getItem('scp_theme')).toBe('light')
+    expect(screen.queryByTestId('theme-toggle')).toBeNull()
+    expect(screen.queryByTestId('theme-control')).toBeNull()
+    expect(screen.getAllByRole('link', { name: 'Settings' }).length).toBeGreaterThan(0)
   })
 })
 
@@ -111,8 +119,9 @@ describe('dashboard declutter (Design3)', () => {
     expect(screen.getByTestId('dash-activity-feed')).toBeTruthy()
     expect(screen.queryByTestId('dash-state-chart')).toBeNull()
     expect(screen.queryByTestId('dash-wallet-chart')).toBeNull()
-    // quick actions: create + claim
-    expect(screen.getByRole('link', { name: /New workload/ })).toBeTruthy()
-    expect(screen.getByRole('link', { name: /Claim tokens/ })).toBeTruthy()
+    // quick actions: create + claim (Design4: header + widget both
+    // carry them on desktop; CSS keeps exactly one visible on mobile)
+    expect(screen.getAllByRole('link', { name: /New workload/ }).length).toBeGreaterThan(0)
+    expect(screen.getAllByRole('link', { name: /Claim tokens/ }).length).toBeGreaterThan(0)
   })
 })

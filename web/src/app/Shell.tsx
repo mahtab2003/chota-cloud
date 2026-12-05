@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
-  Activity, Boxes, Cloud, Gift, KeyRound, LayoutDashboard, LayoutTemplate, Menu, Plug, Scale, Search, Server, Settings,
+  Activity, Boxes, Cloud, Cog, Gift, KeyRound, LayoutDashboard, LayoutTemplate, Menu, Plug, Scale, Search, Server, Settings,
   ShieldAlert, ShieldCheck, SlidersHorizontal, Star, Store, Ticket, Wallet, X, type LucideIcon,
 } from 'lucide-react'
 import { useApp } from './AppContext'
-import ThemeToggle from './ThemeToggle'
 import PoolMeters from '../components/PoolMeters'
 
 interface NavEntry {
@@ -48,6 +47,7 @@ const TITLES: [string, string][] = [
   ['/admin/store-items', 'Store items'],
   ['/admin/fraud', 'Fraud review'],
   ['/admin', 'Admin console'],
+  ['/settings', 'Settings'],
   ['/status', 'Service status'],
   ['/terms', 'Terms of Service'],
   ['/privacy', 'Privacy Policy'],
@@ -201,12 +201,15 @@ function CmdSearch({ pages }: { pages: NavEntry[] }) {
  * sharing ONE sidebar render, topbar, suspension banners, mobile
  * bottom nav. The drawer keeps the behaviour the icon pass shipped:
  * backdrop / Escape / close-button dismissal, focus in on open and
- * back to the trigger on close, body scroll locked while open. */
+ * back to the trigger on close, body scroll locked while open.
+ * Design4: the ONLY drawer trigger is the bottom nav's Menu tab —
+ * there is no hamburger in the top bar — and the theme control
+ * lives on the Settings page, not in the chrome. */
 export default function Shell({ children }: { children?: ReactNode }) {
   const { account, pool, runtime, suspension, balances, ticketUnread, logout } = useApp()
   const location = useLocation()
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const menuBtnRef = useRef<HTMLButtonElement | null>(null)
+  const menuTabRef = useRef<HTMLButtonElement | null>(null)
   const drawerRef = useRef<HTMLElement | null>(null)
   const closeDrawer = useCallback(() => setDrawerOpen(false), [])
   const countdown = useCountdown(suspension?.ends_at ?? null)
@@ -229,7 +232,7 @@ export default function Shell({ children }: { children?: ReactNode }) {
     return () => {
       document.body.style.overflow = prevOverflow
       document.removeEventListener('keydown', onKey)
-      menuBtnRef.current?.focus()
+      menuTabRef.current?.focus()
     }
   }, [drawerOpen])
 
@@ -306,10 +309,10 @@ export default function Shell({ children }: { children?: ReactNode }) {
           {navList(adminNav, onNavigate)}
         </>
       )}
-      {onNavigate && <ThemeToggle labelled />}
       <div className="sidebar-spacer" />
       {pool && <PoolMeters pool={pool} balances={balances} runtime={runtime} />}
       <div className="footer-links">
+        <Link to="/settings" onClick={onNavigate}>Settings</Link>
         <Link to="/status">Status</Link>
         <Link to="/terms">Terms</Link>
         <Link to="/privacy">Privacy</Link>
@@ -323,16 +326,21 @@ export default function Shell({ children }: { children?: ReactNode }) {
               {account.username} · {account.role} · {account.tier ?? 'free'}
             </span>
           </span>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={async () => {
-              onNavigate()
-              await logout()
-            }}
-          >
-            Log out
-          </button>
+          <span className="row-actions">
+            <Link to="/settings" className="btn btn-sm" onClick={onNavigate} aria-label="Settings">
+              <Cog size={16} aria-hidden="true" /> Settings
+            </Link>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={async () => {
+                onNavigate()
+                await logout()
+              }}
+            >
+              Log out
+            </button>
+          </span>
         </div>
       )}
     </>
@@ -340,6 +348,9 @@ export default function Shell({ children }: { children?: ReactNode }) {
 
   return (
     <div className="shell">
+      <a className="skip-link" href="#main-content">
+        Skip to content
+      </a>
       <aside className="sidebar">{sidebarContent()}</aside>
 
       {drawerOpen && (
@@ -363,21 +374,12 @@ export default function Shell({ children }: { children?: ReactNode }) {
 
       <div className="main">
         <header className="topbar">
-          <button
-            type="button"
-            ref={menuBtnRef}
-            className="menu-btn"
-            aria-label="Open menu"
-            aria-expanded={drawerOpen}
-            aria-controls="mobile-drawer"
-            onClick={() => setDrawerOpen(true)}
-          >
-            <Menu size={22} aria-hidden="true" />
-          </button>
           <span className="crumb">{titleFor(location.pathname)}</span>
           <CmdSearch pages={account.role === 'admin' ? [...mainNav, ...adminNav] : mainNav} />
           <div className="spacer" />
-          <ThemeToggle />
+          <Link to="/settings" className="icon-btn" aria-label="Settings" title="Settings">
+            <Cog size={18} aria-hidden="true" />
+          </Link>
           <span className="user-chip">
             <span className="avatar" aria-hidden="true">{account.username.slice(0, 2)}</span>
             <span className="who">
@@ -391,7 +393,7 @@ export default function Shell({ children }: { children?: ReactNode }) {
           </button>
         </header>
 
-        <main className="content" key={location.pathname}>
+        <main className="content" id="main-content" key={location.pathname}>
           {suspension && (
             <div className="banner" role="alert">
               <h3>Account suspended{suspension.level ? ` — level ${suspension.level}` : ''}</h3>
@@ -425,6 +427,7 @@ export default function Shell({ children }: { children?: ReactNode }) {
         ))}
         <button
           type="button"
+          ref={menuTabRef}
           className="bottom-nav-menu"
           aria-label="Menu"
           aria-expanded={drawerOpen}

@@ -150,6 +150,8 @@ export interface Workload {
   /** Phase 3: template provenance for game/app workloads. */
   template_id?: string
   image?: string
+  /** Design4: Proxmox vztmpl ref for containers created from an OS template. */
+  lxc_template?: string
   ports?: number[]
   /** Phase 4: cloud-init identity for VMs (public material only —
    * the password is write-only and never returned by the API). */
@@ -311,6 +313,30 @@ export interface VMTemplateInfo {
   default_ram_mb: number
   default_disk_mb: number
   /** Altare pass: wizard category (always machines). */
+  category?: string
+  /** Hardening: admin catalogue rows carry the enabled flag. */
+  enabled?: boolean
+}
+
+/** A sandbox OS template (Design4 catalogue, served by the API).
+ * Each entry is one operating system for containers, with the image
+ * reference for both engine paths: `lxc_template` is the Proxmox
+ * vztmpl file the LXC driver passes as ostemplate; `docker_image`
+ * is the equivalent OCI image ref recorded on the workload. */
+export interface OSTemplateInfo {
+  id: string
+  name: string
+  description: string
+  family: string
+  lxc_template: string
+  docker_image: string
+  min_cpu_percent: number
+  min_ram_mb: number
+  min_disk_mb: number
+  default_cpu_percent: number
+  default_ram_mb: number
+  default_disk_mb: number
+  /** Wizard category (always sandboxes). */
   category?: string
   /** Hardening: admin catalogue rows carry the enabled flag. */
   enabled?: boolean
@@ -610,6 +636,7 @@ export const api = {
     req<Workload>('PUT', `/api/workloads/${id}`, b),
   templates: () => req<{ templates: TemplateInfo[] }>('GET', '/api/templates'),
   vmTemplates: () => req<{ vm_templates: VMTemplateInfo[] }>('GET', '/api/vm-templates'),
+  osTemplates: () => req<{ os_templates: OSTemplateInfo[] }>('GET', '/api/os-templates'),
   createWorkload: (b: { name: string; kind: string; cpu_percent: number; ram_mb: number; disk_mb: number; driver?: string; template_id?: string; ci_user?: string; ci_password?: string; ssh_keys?: string; paid?: boolean; node_id?: string }) =>
     req<Workload>('POST', '/api/workloads', b),
   platform: () => req<PlatformInfo>('GET', '/api/platform'),
@@ -769,6 +796,10 @@ export const api = {
   createVMTemplate: (b: VMTemplateInfo) => req('POST', '/api/admin/vm-templates', b),
   updateVMTemplate: (id: string, b: VMTemplateInfo) => req('PUT', `/api/admin/vm-templates/${id}`, b),
   deleteVMTemplate: (id: string) => req('DELETE', `/api/admin/vm-templates/${id}`),
+  adminOSTemplates: () => req<{ os_templates: OSTemplateInfo[] }>('GET', '/api/admin/os-templates'),
+  createOSTemplate: (b: OSTemplateInfo) => req('POST', '/api/admin/os-templates', b),
+  updateOSTemplate: (id: string, b: OSTemplateInfo) => req('PUT', `/api/admin/os-templates/${id}`, b),
+  deleteOSTemplate: (id: string) => req('DELETE', `/api/admin/os-templates/${id}`),
   adminCreateAccount: (b: { username: string; password: string; role: string }) =>
     req<Account>('POST', '/api/admin/accounts', b),
   adminSetAccountRole: (id: string, role: string) => req<Account>('PUT', `/api/admin/accounts/${id}/role`, { role }),

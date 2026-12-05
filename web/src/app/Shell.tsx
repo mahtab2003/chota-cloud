@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import {
-  Activity, Boxes, Cloud, Gift, KeyRound, LayoutDashboard, Menu, Plug, Scale, Server, Settings,
-  ShieldAlert, SlidersHorizontal, Star, Store, Ticket, Wallet, X, type LucideIcon,
+  Activity, Boxes, Cloud, Gift, KeyRound, LayoutDashboard, LayoutTemplate, Menu, Plug, Scale, Server, Settings,
+  ShieldAlert, ShieldCheck, SlidersHorizontal, Star, Store, Ticket, Wallet, X, type LucideIcon,
 } from 'lucide-react'
 import { useApp } from './AppContext'
 import PoolMeters from '../components/PoolMeters'
@@ -43,6 +43,9 @@ const TITLES: [string, string][] = [
   ['/admin/settings', 'Platform settings'],
   ['/admin/providers', 'Providers'],
   ['/admin/roles', 'Roles & permissions'],
+  ['/admin/templates', 'Templates'],
+  ['/admin/store-items', 'Store items'],
+  ['/admin/fraud', 'Fraud review'],
   ['/admin', 'Admin console'],
   ['/status', 'Service status'],
   ['/terms', 'Terms of Service'],
@@ -114,6 +117,9 @@ export default function Shell({ children }: { children?: ReactNode }) {
     { to: '/admin/settings', label: 'Settings', icon: SlidersHorizontal },
     { to: '/admin/providers', label: 'Providers', icon: Plug },
     { to: '/admin/roles', label: 'Roles', icon: KeyRound },
+    { to: '/admin/templates', label: 'Templates', icon: LayoutTemplate },
+    { to: '/admin/store-items', label: 'Store items', icon: Store },
+    { to: '/admin/fraud', label: 'Fraud', icon: ShieldCheck },
   ]
   const bottomNav = account.role === 'admin' ? [...mainNav.slice(0, 6), ...adminNav.slice(0, 1)] : mainNav
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 
 /** Client-side pagination (owner addition, 2026-12-05): every list
@@ -44,6 +44,82 @@ export function usePagination<T>(items: T[], defaultPageSize = 10): PaginationSt
     setPageSize: (n) => {
       setPageSizeState(n)
       setPage(1)
+    },
+  }
+}
+
+/** Server-side pagination (hardening): the list endpoints accept
+ * ?page=&page_size= and return the windowed rows plus `total`.
+ * This hook owns page/pageSize state, fetches through `fetcher`
+ * whenever the page, the size or `deps` change, and returns the
+ * same PaginationState shape the controls already consume — with
+ * pageItems being the server's window, not a local slice. */
+export interface ServerPaginationState<T> extends PaginationState<T> {
+  loading: boolean
+  reload: () => void
+}
+
+export function useServerPagination<T>(
+  fetcher: (page: number, pageSize: number) => Promise<{ items: T[]; total: number }>,
+  deps: unknown[] = [],
+  defaultPageSize = 10,
+): ServerPaginationState<T> {
+  const [page, setPageState] = useState(1)
+  const [pageSize, setPageSizeState] = useState(defaultPageSize)
+  const [items, setItems] = useState<T[]>([])
+  const [total, setTotal] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [nonce, setNonce] = useState(0)
+  const fetcherRef = useRef(fetcher)
+  fetcherRef.current = fetcher
+
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
+
+  useEffect(() => {
+    let live = true
+    setLoading(true)
+    fetcherRef
+      .current(page, pageSize)
+      .then((r) => {
+        if (!live) return
+        setItems(r.items)
+        setTotal(r.total)
+      })
+      .catch(() => {
+        if (live) {
+          setItems([])
+          setTotal(0)
+        }
+      })
+      .finally(() => {
+        if (live) setLoading(false)
+      })
+    return () => {
+      live = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, pageSize, nonce, ...deps])
+
+  // If the total shrinks below the current page (deletes, filters),
+  // step back to the last valid page.
+  useEffect(() => {
+    if (page > totalPages) setPageState(totalPages)
+  }, [page, totalPages])
+
+  const reload = useCallback(() => setNonce((n) => n + 1), [])
+
+  return {
+    pageItems: items,
+    page,
+    pageSize,
+    totalPages,
+    total,
+    loading,
+    reload,
+    setPage: (p) => setPageState(Math.min(Math.max(1, p), totalPages)),
+    setPageSize: (n) => {
+      setPageSizeState(n)
+      setPageState(1)
     },
   }
 }

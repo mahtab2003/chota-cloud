@@ -1,94 +1,236 @@
-import { useEffect, useState } from 'react'
-import { api, type AdminAccountRow } from '../../api'
-import { LoadingState, PageHeader } from '../../app/ui'
-import { ConfigNotice } from './shells'
+import { useCallback, useEffect, useState } from 'react'
+import { KeyRound } from 'lucide-react'
+import { api, type RoleInfo } from '../../api'
+import { useToast } from '../../app/Toasts'
+import { EmptyState, LoadingState, PageHeader } from '../../app/ui'
 
-/** Roles & permissions (owner structure, 2026-12-05): the platform
- * is role-based — this page shows the roles list and the
- * permissions matrix (roles × capabilities) as it is IMPLEMENTED
- * today, read from the account overview for live role counts. The
- * matrix is the visual structure the hardening phase backs with
- * role entries: when the configuration API lands, the checkboxes
- * become editable and every change is audit-logged with before/
- * after values. Until then they are disabled — never fake-saved.
- * Membership tiers (free/plus/premium) are plan entries, not roles;
- * they live on the Settings page. */
-const CAPABILITIES: { name: string; user: boolean; admin: boolean; note?: string }[] = [
-  { name: 'Create & manage own workloads', user: true, admin: true },
-  { name: 'Buy memberships, store items, claim rewards', user: true, admin: true },
-  { name: 'File & reply to own support tickets', user: true, admin: true },
-  { name: 'Appeal own standing entries', user: true, admin: true },
-  { name: 'View own standing record & activity log', user: true, admin: true },
-  { name: 'Moderate all support tickets', user: false, admin: true },
-  { name: 'Grant currency (ledger)', user: false, admin: true },
-  { name: 'Suspend / restore accounts, clear reviews', user: false, admin: true },
-  { name: 'Register & manage nodes', user: false, admin: true },
-  { name: 'View the platform audit log', user: false, admin: true },
-  { name: 'Edit platform configuration entries', user: false, admin: false, note: 'Arrives with the configuration API (hardening phase) — admin-only once it lands.' },
-  { name: 'Edit roles & permissions', user: false, admin: false, note: 'Arrives with the configuration API (hardening phase) — admin-only once it lands.' },
-]
-
+/** Roles & permissions (hardening): full CRUD over the role
+ * entries (GET/POST/PUT/DELETE /api/admin/roles). The capability
+ * catalogue comes from the same response; editing a role is a
+ * description field plus the capability matrix (one checkbox per
+ * capability). Builtin roles and roles in use cannot be deleted —
+ * the API's guard error is surfaced, not hidden. Membership tiers
+ * (free/plus/premium) are plan entries, not roles; they live in
+ * Platform settings. */
 export default function AdminRolesPage() {
-  const [accounts, setAccounts] = useState<AdminAccountRow[] | null>(null)
-  useEffect(() => {
-    api.adminOverview().then((r) => setAccounts(r.accounts)).catch(() => setAccounts([]))
+  const { toast } = useToast()
+  const [roles, setRoles] = useState<RoleInfo[] | null>(null)
+  const [capabilities, setCapabilities] = useState<string[]>([])
+  const [editing, setEditing] = useState<string | null>(null) // role name, 'new', or null
+  const [formName, setFormName] = useState('')
+  const [formDesc, setFormDesc] = useState('')
+  const [formCaps, setFormCaps] = useState<string[]>([])
+  const [formError, setFormError] = useState('')
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(() => {
+    api
+      .adminRoles()
+      .then((r) => {
+        setRoles(r.roles)
+        setCapabilities(r.capabilities)
+      })
+      .catch(() => setRoles([]))
   }, [])
-  if (!accounts) return <LoadingState label="Loading roles…" />
-  const count = (role: string) => accounts.filter((a) => a.role === role).length
+  useEffect(load, [load])
+
+  if (!roles) return <LoadingState label="Loading roles…" />
+
+  const openEditor = (role: RoleInfo | 'new') => {
+    setFormError('')
+    if (role === 'new') {
+      setEditing('new')
+      setFormName('')
+      setFormDesc('')
+      setFormCaps(['panel.use'])
+    } else {
+      setEditing(role.name)
+      setFormName(role.name)
+      setFormDesc(role.description)
+      setFormCaps(role.caps)
+    }
+  }
+
+  const toggleCap = (cap: string) =>
+    setFormCaps((prev) => (prev.includes(cap) ? prev.filter((c) => c !== cap) : [...prev, cap]))
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    setFormError('')
+    try {
+      if (editing === 'new') {
+        await api.createRole({ name: formName, description: formDesc, caps: formCaps })
+        toast(`Role ${formName} created.`)
+      } else if (editing) {
+        await api.updateRole(editing, { description: formDesc, caps: formCaps })
+        toast(`Role ${editing} saved.`)
+      }
+      setEditing(null)
+      load()
+    } catch (ex) {
+      setFormError(ex instanceof Error ? ex.message : 'save failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const del = async (role: RoleInfo) => {
+    setBusy(true)
+    try {
+      await api.deleteRole(role.name)
+      toast(`Role ${role.name} deleted.`, 'info')
+      setConfirmDelete(null)
+      load()
+    } catch (ex) {
+      toast(ex instanceof Error ? ex.message : 'delete failed', 'error')
+      setConfirmDelete(null)
+    } finally {
+      setBusy(false)
+    }
+  }
 
   return (
     <div data-testid="admin-roles-page">
       <PageHeader
         title="Roles & permissions"
-        sub="Everything in the platform is role-based or entry-based. This matrix is the platform's capability split exactly as implemented today; it becomes editable when the configuration API lands."
+        sub="Everything in the platform is role-based. Roles are entries: create them, edit their description and capabilities, and every change is audit-logged. An account's role decides what the API lets it do."
+        actions={
+          <button type="button" className="btn btn-primary" onClick={() => openEditor('new')}>
+            New role
+          </button>
+        }
       />
-      <ConfigNotice what="Roles are entry-based by design; today the two roles are enforced in the API itself." />
 
       <div className="card">
         <div className="card-head">
           <div className="ch-main">
             <h3>Roles</h3>
-            <p className="sub">Live counts from the account overview. Membership tiers are plan entries, not roles — see Platform settings.</p>
+            <p className="sub">{roles.length} role(s). Builtin roles cannot be deleted; neither can a role that accounts still use.</p>
           </div>
         </div>
-        <div className="table-wrap table-plain">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Role</th>
-                <th>Accounts</th>
-                <th>Description</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td data-label="Role" className="cell-main">
-                  <b>user</b>
-                </td>
-                <td data-label="Accounts">{count('user')}</td>
-                <td data-label="Description">Standard account: own workloads, wallet, claims, tickets and standing.</td>
-              </tr>
-              <tr>
-                <td data-label="Role" className="cell-main">
-                  <b>admin</b>
-                </td>
-                <td data-label="Accounts">{count('admin')}</td>
-                <td data-label="Description">Platform operator: everything a user can do, plus moderation, grants, nodes and the audit log.</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        {roles.length === 0 ? (
+          <EmptyState icon={KeyRound} title="No roles" text="The roles API returned no roles." />
+        ) : (
+          <div className="table-wrap table-plain">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Role</th>
+                  <th>Description</th>
+                  <th>Capabilities</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {roles.map((r) => (
+                  <tr key={r.name}>
+                    <td data-label="Role" className="cell-main">
+                      <b>{r.name}</b>
+                      {r.builtin && (
+                        <>
+                          {' '}
+                          <span className="badge">builtin</span>
+                        </>
+                      )}
+                    </td>
+                    <td data-label="Description">{r.description}</td>
+                    <td data-label="Capabilities">{r.caps.length} of {capabilities.length}</td>
+                    <td data-label="Actions">
+                      <div className="row-actions">
+                        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => openEditor(r)}>
+                          Edit
+                        </button>
+                        {confirmDelete === r.name ? (
+                          <>
+                            <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => del(r)}>
+                              Confirm delete
+                            </button>
+                            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setConfirmDelete(null)}>
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => setConfirmDelete(r.name)}>
+                            Delete
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
+
+      {editing && (
+        <div className="card">
+          <div className="card-head">
+            <div className="ch-main">
+              <h3>{editing === 'new' ? 'New role' : `Edit role — ${editing}`}</h3>
+              <p className="sub">Tick the capabilities this role grants. Changes take effect on the API immediately and are audit-logged.</p>
+            </div>
+          </div>
+          <form onSubmit={save}>
+            <div className="form-grid">
+              <label className="field">
+                <span className="field-label">Role name</span>
+                <input className="input" value={formName} disabled={editing !== 'new'} onChange={(e) => setFormName(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span className="field-label">Description</span>
+                <input className="input" value={formDesc} onChange={(e) => setFormDesc(e.target.value)} />
+              </label>
+            </div>
+            <div className="table-wrap table-plain" style={{ marginTop: 14 }}>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Capability</th>
+                    <th>Granted</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {capabilities.map((cap) => (
+                    <tr key={cap}>
+                      <td data-label="Capability" className="cell-main mono">{cap}</td>
+                      <td data-label="Granted">
+                        <input
+                          type="checkbox"
+                          className="check"
+                          checked={formCaps.includes(cap)}
+                          onChange={() => toggleCap(cap)}
+                          aria-label={`${cap} for ${editing === 'new' ? formName || 'new role' : editing}`}
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {formError && (
+              <p className="field-error" role="alert" style={{ marginTop: 10 }}>{formError}</p>
+            )}
+            <div className="row-actions" style={{ marginTop: 12 }}>
+              <button className="btn btn-primary" type="submit" disabled={busy}>
+                {editing === 'new' ? 'Create role' : 'Save role'}
+              </button>
+              <button className="btn" type="button" disabled={busy} onClick={() => setEditing(null)}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       <div className="card">
         <div className="card-head">
           <div className="ch-main">
             <h3>Permissions matrix</h3>
-            <p className="sub">
-              Checked = the role can do it today, enforced by the API. The boxes are disabled until the
-              configuration API makes role entries editable — changes will then be audit-logged with before/after
-              values.
-            </p>
+            <p className="sub">Read across: which capabilities each role holds today. Edit a role above to change its row.</p>
           </div>
         </div>
         <div className="table-wrap table-plain">
@@ -96,27 +238,26 @@ export default function AdminRolesPage() {
             <thead>
               <tr>
                 <th>Capability</th>
-                <th>user</th>
-                <th>admin</th>
+                {roles.map((r) => (
+                  <th key={r.name}>{r.name}</th>
+                ))}
               </tr>
             </thead>
             <tbody>
-              {CAPABILITIES.map((c) => (
-                <tr key={c.name}>
-                  <td data-label="Capability" className="cell-main">
-                    {c.name}
-                    {c.note && (
-                      <span className="sub" style={{ display: 'block' }}>
-                        {c.note}
-                      </span>
-                    )}
-                  </td>
-                  <td data-label="user">
-                    <input type="checkbox" className="check" checked={c.user} disabled aria-label={`${c.name} — user`} />
-                  </td>
-                  <td data-label="admin">
-                    <input type="checkbox" className="check" checked={c.admin} disabled aria-label={`${c.name} — admin`} />
-                  </td>
+              {capabilities.map((cap) => (
+                <tr key={cap}>
+                  <td data-label="Capability" className="cell-main mono">{cap}</td>
+                  {roles.map((r) => (
+                    <td key={r.name} data-label={r.name}>
+                      <input
+                        type="checkbox"
+                        className="check"
+                        checked={r.caps.includes(cap)}
+                        disabled
+                        aria-label={`${cap} — ${r.name}`}
+                      />
+                    </td>
+                  ))}
                 </tr>
               ))}
             </tbody>

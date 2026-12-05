@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { HashRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { ArrowLeft } from 'lucide-react'
 import { getToken } from './api'
 import { AppProvider, useApp } from './app/AppContext'
@@ -26,25 +26,26 @@ import NodesPage from './pages/admin/Nodes'
 import AdminSettingsPage from './pages/admin/Settings'
 import AdminProvidersPage from './pages/admin/Providers'
 import AdminRolesPage from './pages/admin/Roles'
+import AdminTemplatesPage from './pages/admin/Templates'
+import AdminStoreItemsPage from './pages/admin/StoreItems'
+import AdminFraudPage from './pages/admin/Fraud'
 import StatusPage from './pages/Status'
 import LegalPage from './pages/Legal'
 import NotFoundPage from './pages/NotFound'
 
-/** Route root (redesign, 2026-12-05): real client-side routing
- * with react-router. HashRouter is deliberate: the API binary
- * serves web/dist through a plain http.FileServer with no SPA
- * fallback (and the backend is out of scope for this rebuild), so
- * path-based deep links would 404 on refresh. Hash URLs keep every
- * route below fully working — refresh, deep links, back button —
- * behind any static file server. The route map itself is the
- * canonical one:
+/** Route root: real client-side routing with react-router.
+ * BrowserRouter since the hardening phase: the Go server now
+ * serves the SPA with a history fallback (scp.SPAHandler), so
+ * clean path URLs survive refresh and deep links. Old hash URLs
+ * (/#/…) are rewritten once by the shim in main.tsx. Route map:
  *   /login /register /status /terms /privacy /aup   (public)
  *   /  dashboard
  *   /workloads  /workloads/new  /workloads/:id
  *   /wallet /membership /store /claims /standing /activity
  *   /tickets  /tickets/new  /tickets/:id
  *   /admin  /admin/audit  /admin/nodes  /admin/settings
- *   /admin/providers  /admin/roles
+ *   /admin/providers  /admin/roles  /admin/templates
+ *   /admin/store-items  /admin/fraud
  *   *  404
  */
 function RequireAuth() {
@@ -92,7 +93,7 @@ export default function App() {
   return (
     <ToastProvider>
       <AppProvider>
-        <HashRouter>
+        <BrowserRouter>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
             <Route path="/register" element={<RegisterPage />} />
@@ -163,6 +164,30 @@ export default function App() {
                   </RequireAdmin>
                 }
               />
+              <Route
+                path="/admin/templates"
+                element={
+                  <RequireAdmin>
+                    <AdminTemplatesPage />
+                  </RequireAdmin>
+                }
+              />
+              <Route
+                path="/admin/store-items"
+                element={
+                  <RequireAdmin>
+                    <AdminStoreItemsPage />
+                  </RequireAdmin>
+                }
+              />
+              <Route
+                path="/admin/fraud"
+                element={
+                  <RequireAdmin>
+                    <AdminFraudPage />
+                  </RequireAdmin>
+                }
+              />
               <Route path="*" element={<NotFoundPage />} />
             </Route>
 
@@ -175,7 +200,7 @@ export default function App() {
               }
             />
           </Routes>
-        </HashRouter>
+        </BrowserRouter>
       </AppProvider>
     </ToastProvider>
   )

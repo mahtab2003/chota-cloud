@@ -69,6 +69,8 @@ export interface StoreItem {
   current_price_credits: number
   next_price_credits: number
   at_cap: boolean
+  /** Hardening: admin catalogue rows carry the enabled flag. */
+  enabled?: boolean
 }
 
 export interface StorePurchase {
@@ -286,6 +288,8 @@ export interface TemplateInfo {
   default_cpu_percent: number
   default_ram_mb: number
   default_disk_mb: number
+  /** Hardening: admin catalogue rows carry the enabled flag. */
+  enabled?: boolean
 }
 
 /** A VM (KVM) template (Phase 4 catalogue, served by the API). The
@@ -304,6 +308,8 @@ export interface VMTemplateInfo {
   default_cpu_percent: number
   default_ram_mb: number
   default_disk_mb: number
+  /** Hardening: admin catalogue rows carry the enabled flag. */
+  enabled?: boolean
 }
 
 /** Phase 8: a support ticket (thread header). Attachments are out
@@ -314,6 +320,8 @@ export interface TicketInfo {
   subject: string
   category: string // general | billing | technical | suspension_appeal | other
   status: string // open | awaiting_staff | awaiting_user | resolved | closed
+  /** Hardening: staff-set priority (low | normal | high | urgent). */
+  priority?: string
   standing_entry_id?: number
   message_count: number
   unread_count: number
@@ -409,6 +417,91 @@ export interface LedgerEntry {
   created_at: string
 }
 
+/** Hardening: one entry of the admin configuration catalogue.
+ * `value` is always a string; for kind "json" it is a JSON array
+ * string such as "[100,500,1000]". */
+export interface ConfigEntryInfo {
+  key: string
+  kind: 'int' | 'json'
+  default: string
+  min?: number
+  max?: number
+  description: string
+  value: string
+  source: 'default' | 'admin'
+  updated_by?: string
+  updated_at?: string
+}
+
+/** Hardening: a role entry with its capability list. */
+export interface RoleInfo {
+  name: string
+  description: string
+  caps: string[]
+  builtin: boolean
+  created_at?: string
+  updated_at?: string
+}
+
+/** Hardening: a sponsored-link provider entry. The secret is NEVER
+ * returned by the API; on edit an empty secret means "keep". */
+export interface LinkProviderInfo {
+  id: string
+  name: string
+  type: 'fake' | 'signed'
+  payout_tokens: number
+  daily_cap: number
+  enabled: boolean
+  config?: string
+  created_at?: string
+  updated_at?: string
+}
+
+/** Hardening: one fraud-review row. */
+export interface FraudRow {
+  account_id: string
+  username: string
+  role: string
+  review_state?: string
+  alt_signal?: string
+  reg_ip?: string
+  last_ip?: string
+  fingerprint?: string
+  fraud_signals: number
+  shared_ip_peers: number
+}
+
+/** Hardening: token-to-credit conversion read model + result. */
+export interface ConvertInfo {
+  ratio: number
+  tokens_balance: number
+  max_convertible_tokens: number
+}
+export interface ConvertResult {
+  tokens_spent: number
+  credits_gained: number
+  ratio: number
+  replayed: boolean
+}
+
+/** Hardening: a freshly minted single-use claim link. */
+export interface MintedLink {
+  token: string
+  url: string
+  provider_id: string
+  reward_tokens: number
+  expires_at: string
+}
+
+/** A server-paginated list envelope: the windowed rows plus the
+ * total the pager controls are driven by. */
+export interface Page<T> {
+  items: T[]
+  total: number
+  page: number
+  page_size: number
+}
+
 export interface StandingEntry {
   id: number
   kind: string
@@ -463,18 +556,40 @@ export const api = {
     req<Account>('POST', '/api/accounts/me/discord/link', { discord_username }),
   unlinkDiscord: () => req<Account>('POST', '/api/accounts/me/discord/unlink'),
   workloads: () => req<{ workloads: Workload[] }>('GET', '/api/workloads'),
+  workloadsPaged: (page: number, pageSize: number) =>
+    req<{ workloads: Workload[]; total: number; page: number; page_size: number }>(
+      'GET',
+      `/api/workloads?page=${page}&page_size=${pageSize}`,
+    ).then((r) => ({ items: r.workloads, total: r.total, page: r.page, page_size: r.page_size })),
+  updateWorkload: (id: string, b: { name?: string; cpu_percent?: number; ram_mb?: number; disk_mb?: number }) =>
+    req<Workload>('PUT', `/api/workloads/${id}`, b),
   templates: () => req<{ templates: TemplateInfo[] }>('GET', '/api/templates'),
   vmTemplates: () => req<{ vm_templates: VMTemplateInfo[] }>('GET', '/api/vm-templates'),
   createWorkload: (b: { name: string; kind: string; cpu_percent: number; ram_mb: number; disk_mb: number; driver?: string; template_id?: string; ci_user?: string; ci_password?: string; ssh_keys?: string; paid?: boolean }) =>
     req<Workload>('POST', '/api/workloads', b),
   nodes: () => req<{ nodes: NodeInfo[] }>('GET', '/api/admin/nodes'),
+  nodesPaged: (page: number, pageSize: number) =>
+    req<{ nodes: NodeInfo[]; total: number; page: number; page_size: number }>(
+      'GET',
+      `/api/admin/nodes?page=${page}&page_size=${pageSize}`,
+    ).then((r) => ({ items: r.nodes, total: r.total, page: r.page, page_size: r.page_size })),
   logs: (id: string, tail = 100) => req<{ logs: string }>('GET', `/api/workloads/${id}/logs?tail=${tail}`),
   startWorkload: (id: string) => req<Workload>('POST', `/api/workloads/${id}/start`),
   stopWorkload: (id: string) => req<Workload>('POST', `/api/workloads/${id}/stop`),
   deleteWorkload: (id: string) => req('DELETE', `/api/workloads/${id}`),
   wallet: () => req<{ balances: Record<string, number>; entries: LedgerEntry[] }>('GET', '/api/wallet'),
+  walletPaged: (page: number, pageSize: number) =>
+    req<{ balances: Record<string, number>; entries: LedgerEntry[]; total: number; page: number; page_size: number }>(
+      'GET',
+      `/api/wallet?page=${page}&page_size=${pageSize}`,
+    ),
   standing: () => req<{ standing: StandingEntry[]; active_suspension: Suspension | null }>('GET', '/api/standing'),
   audit: () => req<{ audit: { id: number; action: string; detail: string; created_at: string }[] }>('GET', '/api/audit'),
+  auditPaged: (page: number, pageSize: number) =>
+    req<{ audit: { id: number; action: string; detail: string; created_at: string }[]; total: number; page: number; page_size: number }>(
+      'GET',
+      `/api/audit?page=${page}&page_size=${pageSize}`,
+    ).then((r) => ({ items: r.audit, total: r.total, page: r.page, page_size: r.page_size })),
 
   // Phase 6 — memberships, Resource Store, claim centre, banners.
   membership: () => req<MembershipStatus>('GET', '/api/membership'),
@@ -485,9 +600,24 @@ export const api = {
   membershipCheckout: (tier: string) =>
     req<{ checkout_ref: string; amount_eur_cents: number; provider: string; warning: string }>('POST', '/api/membership/checkout', { tier }),
   store: () => req<{ items: StoreItem[]; history: StorePurchase[]; pool: Pool }>('GET', '/api/store'),
+  storePaged: (page: number, pageSize: number) =>
+    req<{ items: StoreItem[]; history: StorePurchase[]; pool: Pool; total: number; page: number; page_size: number }>(
+      'GET',
+      `/api/store?page=${page}&page_size=${pageSize}`,
+    ),
   storeBuy: (item_id: string, idempotency_key: string) =>
     req<{ purchase: StorePurchase; idempotent_replay: boolean }>('POST', '/api/store/buy', { item_id, idempotency_key }),
   claims: () => req<ClaimCentreState>('GET', '/api/claims'),
+  claimsPaged: (page: number, pageSize: number) =>
+    req<{ state: ClaimCentreState; claims: Claim[]; total: number; page: number; page_size: number }>(
+      'GET',
+      `/api/claims?page=${page}&page_size=${pageSize}`,
+    ),
+  claimOffers: () => req<{ offers: LinkProviderInfo[] }>('GET', '/api/claims/offers'),
+  mintLink: (provider_id: string) => req<MintedLink>('POST', '/api/claims/link/mint', { provider_id }),
+  convertInfo: () => req<ConvertInfo>('GET', '/api/wallet/convert'),
+  convert: (tokens: number, idempotency_key: string) =>
+    req<ConvertResult>('POST', '/api/wallet/convert', { tokens, idempotency_key }),
   claimDaily: () => req<{ daily: DailyClaimResult; idempotent_replay: boolean }>('POST', '/api/claims/daily'),
   linkStart: () =>
     req<{ token: string; url: string; expires_at: string; reward_tokens: number; provider: string }>('POST', '/api/claims/link/start'),
@@ -509,6 +639,11 @@ export const api = {
 
   // Phase 8 — support tickets, admin console, public status.
   tickets: () => req<{ tickets: TicketInfo[]; unread_total: number }>('GET', '/api/tickets'),
+  ticketsPaged: (page: number, pageSize: number) =>
+    req<{ tickets: TicketInfo[]; unread_total: number; total: number; page: number; page_size: number }>(
+      'GET',
+      `/api/tickets?page=${page}&page_size=${pageSize}`,
+    ).then((r) => ({ items: r.tickets, total: r.total, page: r.page, page_size: r.page_size, unread_total: r.unread_total })),
   ticket: (id: string) => req<{ ticket: TicketInfo; messages: TicketMessage[] }>('GET', `/api/tickets/${id}`),
   createTicket: (b: { subject: string; category: string; standing_entry_id?: number; body: string }) =>
     req<TicketInfo>('POST', '/api/tickets', b),
@@ -516,14 +651,35 @@ export const api = {
     req<{ ticket: TicketInfo; message: TicketMessage }>('POST', `/api/tickets/${id}/reply`, { body }),
   ticketStatus: (id: string, status: string) => req<TicketInfo>('POST', `/api/tickets/${id}/status`, { status }),
   ticketsUnread: () => req<{ unread: number }>('GET', '/api/tickets/unread'),
-  adminTickets: (status?: string) =>
-    req<{ tickets: TicketInfo[] }>('GET', `/api/admin/tickets${status ? `?status=${encodeURIComponent(status)}` : ''}`),
-  adminOverview: () => req<{ stats: PlatformStats; accounts: AdminAccountRow[] }>('GET', '/api/admin/overview'),
-  adminAudit: (params: { account?: string; action?: string; from?: string; to?: string }) => {
+  ticketPriority: (id: string, priority: string) => req<TicketInfo>('POST', `/api/tickets/${id}/priority`, { priority }),
+  adminDeleteTicket: (id: string) => req('DELETE', `/api/admin/tickets/${id}`),
+  adminTickets: (status?: string, page?: number, pageSize?: number) => {
     const q = new URLSearchParams()
-    for (const [k, v] of Object.entries(params)) if (v) q.set(k, v)
+    if (status) q.set('status', status)
+    if (page !== undefined) {
+      q.set('page', String(page))
+      q.set('page_size', String(pageSize ?? 10))
+    }
     const s = q.toString()
-    return req<{ audit: AdminAuditEntry[] }>('GET', `/api/admin/audit${s ? `?${s}` : ''}`)
+    return req<{ tickets: TicketInfo[]; total?: number; page?: number; page_size?: number }>(
+      'GET',
+      `/api/admin/tickets${s ? `?${s}` : ''}`,
+    )
+  },
+  adminOverview: () => req<{ stats: PlatformStats; accounts: AdminAccountRow[] }>('GET', '/api/admin/overview'),
+  adminOverviewPaged: (page: number, pageSize: number) =>
+    req<{ stats: PlatformStats; accounts: AdminAccountRow[]; total: number; page: number; page_size: number }>(
+      'GET',
+      `/api/admin/overview?page=${page}&page_size=${pageSize}`,
+    ),
+  adminAudit: (params: { account?: string; action?: string; from?: string; to?: string; page?: number; page_size?: number }) => {
+    const q = new URLSearchParams()
+    for (const [k, v] of Object.entries(params)) if (v) q.set(k, String(v))
+    const s = q.toString()
+    return req<{ audit: AdminAuditEntry[]; total?: number; page?: number; page_size?: number }>(
+      'GET',
+      `/api/admin/audit${s ? `?${s}` : ''}`,
+    )
   },
   adminGrant: (b: { username: string; currency: string; amount: number; reason: string; idempotency_key: string }) =>
     req<{ entry: LedgerEntry; idempotent_replay: boolean }>('POST', '/api/admin/ledger/grant', b),
@@ -531,4 +687,50 @@ export const api = {
   adminLift: (id: string) => req<Account>('POST', `/api/admin/accounts/${id}/lift`),
   adminReview: (id: string, action: string) => req<Account>('POST', `/api/admin/accounts/${id}/review`, { action }),
   status: () => req<StatusInfo>('GET', '/api/status'),
+
+  // Hardening — entry-based admin: config, roles, providers, store
+  // items, template catalogues, accounts, nodes, fraud review.
+  adminConfig: () => req<{ config: ConfigEntryInfo[] }>('GET', '/api/admin/config'),
+  setConfig: (key: string, value: string) => req<ConfigEntryInfo>('PUT', `/api/admin/config/${key}`, { value }),
+  adminRoles: () => req<{ roles: RoleInfo[]; capabilities: string[] }>('GET', '/api/admin/roles'),
+  createRole: (b: { name: string; description: string; caps: string[] }) => req<RoleInfo>('POST', '/api/admin/roles', b),
+  updateRole: (name: string, b: { description: string; caps: string[] }) =>
+    req<RoleInfo>('PUT', `/api/admin/roles/${name}`, b),
+  deleteRole: (name: string) => req('DELETE', `/api/admin/roles/${name}`),
+  adminProviders: () => req<{ providers: LinkProviderInfo[] }>('GET', '/api/admin/providers'),
+  createProvider: (b: {
+    id: string; name: string; type: string; payout_tokens: number; daily_cap: number; enabled: boolean; secret: string; config: string
+  }) => req<LinkProviderInfo>('POST', '/api/admin/providers', b),
+  updateProvider: (
+    id: string,
+    b: { id: string; name: string; type: string; payout_tokens: number; daily_cap: number; enabled: boolean; secret: string; config: string },
+  ) => req<LinkProviderInfo>('PUT', `/api/admin/providers/${id}`, b),
+  deleteProvider: (id: string) => req('DELETE', `/api/admin/providers/${id}`),
+  adminStoreItems: () => req<{ items: StoreItem[] }>('GET', '/api/admin/store-items'),
+  createStoreItem: (b: {
+    id: string; name: string; cpu_percent: number; ram_mb: number; disk_mb: number; base_price_credits: number; cap_purchases: number; enabled: boolean
+  }) => req<StoreItem>('POST', '/api/admin/store-items', b),
+  updateStoreItem: (
+    id: string,
+    b: { id: string; name: string; cpu_percent: number; ram_mb: number; disk_mb: number; base_price_credits: number; cap_purchases: number; enabled: boolean },
+  ) => req<StoreItem>('PUT', `/api/admin/store-items/${id}`, b),
+  deleteStoreItem: (id: string) => req('DELETE', `/api/admin/store-items/${id}`),
+  adminTemplates: () => req<{ templates: TemplateInfo[] }>('GET', '/api/admin/templates'),
+  createTemplate: (b: TemplateInfo) => req('POST', '/api/admin/templates', b),
+  updateTemplate: (id: string, b: TemplateInfo) => req('PUT', `/api/admin/templates/${id}`, b),
+  deleteTemplate: (id: string) => req('DELETE', `/api/admin/templates/${id}`),
+  adminVMTemplates: () => req<{ vm_templates: VMTemplateInfo[] }>('GET', '/api/admin/vm-templates'),
+  createVMTemplate: (b: VMTemplateInfo) => req('POST', '/api/admin/vm-templates', b),
+  updateVMTemplate: (id: string, b: VMTemplateInfo) => req('PUT', `/api/admin/vm-templates/${id}`, b),
+  deleteVMTemplate: (id: string) => req('DELETE', `/api/admin/vm-templates/${id}`),
+  adminCreateAccount: (b: { username: string; password: string; role: string }) =>
+    req<Account>('POST', '/api/admin/accounts', b),
+  adminSetAccountRole: (id: string, role: string) => req<Account>('PUT', `/api/admin/accounts/${id}/role`, { role }),
+  adminDeleteAccount: (id: string) => req('DELETE', `/api/admin/accounts/${id}`),
+  adminUpdateNode: (
+    id: string,
+    b: { name: string; endpoint: string; pve_node: string; capacity_cpu_percent: number; capacity_ram_mb: number; capacity_disk_mb: number },
+  ) => req<NodeInfo>('PUT', `/api/admin/nodes/${id}`, b),
+  adminDeleteNode: (id: string) => req('DELETE', `/api/admin/nodes/${id}`),
+  adminFraud: () => req<{ fraud: FraudRow[] }>('GET', '/api/admin/fraud'),
 }

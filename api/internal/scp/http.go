@@ -42,6 +42,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/workloads", s.auth(s.handleWorkloadList))
 	s.mux.HandleFunc("POST /api/workloads", s.auth(s.handleWorkloadCreate))
 	s.mux.HandleFunc("GET /api/workloads/{id}", s.auth(s.handleWorkloadGet))
+	s.mux.HandleFunc("GET /api/workloads/{id}/limits", s.auth(s.handleWorkloadLimits))
+	s.mux.HandleFunc("GET /api/platform", s.auth(s.handlePlatform))
 	s.mux.HandleFunc("GET /api/templates", s.auth(s.handleTemplates))
 	s.mux.HandleFunc("GET /api/vm-templates", s.auth(s.handleVMTemplates))
 	s.mux.HandleFunc("GET /api/workloads/{id}/logs", s.auth(s.handleWorkloadLogs))
@@ -300,6 +302,11 @@ type workloadBody struct {
 	// Phase 7: Paid creates a paid dedicated workload billed monthly
 	// from Funds (Plan v2 §12 rail 3) instead of the free pool.
 	Paid bool `json:"paid,omitempty"`
+	// NodeID pins placement to one registered node (Altare wizard);
+	// re-validated server-side in CreateWorkloadOpts. Any price-like
+	// fields a client adds are ignored by the decoder: price, pool
+	// impact and eligibility are ALWAYS recomputed server-side.
+	NodeID string `json:"node_id,omitempty"`
 }
 
 func (s *Server) handleWorkloadCreate(w http.ResponseWriter, r *http.Request, a *Account) {
@@ -307,17 +314,49 @@ func (s *Server) handleWorkloadCreate(w http.ResponseWriter, r *http.Request, a 
 	if !decode(w, r, &b) {
 		return
 	}
+	// Altare Part B: per-account create rate limit (config-driven,
+	// counted from the audit trail of successful creates). A trip
+	// is audited once per hour by CreateRateOK itself.
+	if !s.svc.CreateRateOK(a) {
+		w.Header().Set("Retry-After", "3600")
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{
+			"error": "create rate limit exceeded — this account has created too many workloads in the last hour; try again later",
+		})
+		return
+	}
 	wl, err := s.svc.CreateWorkloadOpts(a, CreateOpts{
 		Name: b.Name, Kind: b.Kind, CPUPercent: b.CPUPercent, RAMMB: b.RAMMB, DiskMB: b.DiskMB,
 		DriverPref: b.Driver, TemplateID: b.TemplateID, Env: b.Env,
 		CIUser: b.CIUser, CIPassword: b.CIPassword, SSHKeys: b.SSHKeys,
-		Paid: b.Paid,
+		Paid: b.Paid, NodeID: b.NodeID,
 	})
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	writeJSON(w, 201, wl)
+}
+
+// handleWorkloadLimits serves the reserved-vs-enforced limits view
+// for the detail page (Altare Part B).
+func (s *Server) handleWorkloadLimits(w http.ResponseWriter, r *http.Request, a *Account) {
+	view, err := s.svc.WorkloadLimits(a, r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, view)
+}
+
+// handlePlatform serves the wizard/list platform info: public node
+// registry (no secrets), strict caps, default region, quota.
+func (s *Server) handlePlatform(w http.ResponseWriter, r *http.Request, a *Account) {
+	info, err := s.svc.PlatformInfo()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, info)
 }
 
 // handleTemplates serves the game/app template catalogue (Phase 3).

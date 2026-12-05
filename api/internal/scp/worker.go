@@ -46,6 +46,10 @@ type TickResult struct {
 	PaidCancelledEnded int
 	SnapshotsRenewed   int
 	SnapshotsDeleted   int
+	// Altare Part B: strict-limit compliance pass.
+	ComplianceChecked   int
+	ComplianceCorrected int
+	ComplianceStopped   int
 }
 
 func (w *Worker) Tick() TickResult {
@@ -87,6 +91,10 @@ func (w *Worker) Tick() TickResult {
 		res.SnapshotsRenewed = sr.Renewed
 		res.SnapshotsDeleted = sr.DeletedUnpaid
 	}
+	// Altare Part B: strict-limit compliance — re-read enforced caps
+	// for running LXC/Docker workloads (throttled per workload),
+	// correct drift, stop + flag what cannot be corrected.
+	res.ComplianceChecked, res.ComplianceCorrected, res.ComplianceStopped = w.svc.ComplianceTick()
 	return res
 }
 

@@ -317,7 +317,7 @@ func (s *Service) AdminDeleteAccount(actor *Account, accountID string) error {
 
 // UpdateNode edits a node's registry fields and drops its cached
 // driver so the next provision rebuilds it from the new config.
-func (s *Service) UpdateNode(actor *Account, id string, name, endpoint, pveNode string, capCPU, capRAMMB, capDiskMB int) (*Node, error) {
+func (s *Service) UpdateNode(actor *Account, id string, name, endpoint, pveNode string, capCPU, capRAMMB, capDiskMB int, location string) (*Node, error) {
 	n, err := s.nodeByID(id)
 	if err != nil {
 		return nil, err
@@ -328,9 +328,12 @@ func (s *Service) UpdateNode(actor *Account, id string, name, endpoint, pveNode 
 	if capCPU < 0 || capRAMMB < 0 || capDiskMB < 0 {
 		return nil, fmt.Errorf("%w: capacities may not be negative", ErrValidation)
 	}
-	before := fmt.Sprintf("name=%s endpoint=%s capacity=%d/%d/%d", n.Name, n.Endpoint, n.CapacityCPU, n.CapacityRAMMB, n.CapacityDiskMB)
-	if _, err := s.store.exec(`UPDATE nodes SET name=?, endpoint=?, pve_node=?, capacity_cpu=?, capacity_ram_mb=?, capacity_disk_mb=? WHERE id=?`,
-		name, endpoint, pveNode, capCPU, capRAMMB, capDiskMB, id); err != nil {
+	if len(location) > 80 {
+		return nil, fmt.Errorf("%w: location max 80 chars", ErrValidation)
+	}
+	before := fmt.Sprintf("name=%s endpoint=%s capacity=%d/%d/%d location=%s", n.Name, n.Endpoint, n.CapacityCPU, n.CapacityRAMMB, n.CapacityDiskMB, n.Location)
+	if _, err := s.store.exec(`UPDATE nodes SET name=?, endpoint=?, pve_node=?, capacity_cpu=?, capacity_ram_mb=?, capacity_disk_mb=?, location=? WHERE id=?`,
+		name, endpoint, pveNode, capCPU, capRAMMB, capDiskMB, location, id); err != nil {
 		return nil, err
 	}
 	s.driversMu.Lock()

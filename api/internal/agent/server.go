@@ -33,6 +33,7 @@ type trackedWorkload struct {
 	Name       string
 	CPUPercent int
 	RAMMB      int
+	PidsLimit  int64
 }
 
 func NewServer(secret string, docker *DockerClient) *Server {
@@ -59,6 +60,9 @@ func (s *Server) Handler() http.Handler {
 	}))
 	mux.HandleFunc("DELETE /v1/workloads/{id}", s.auth(s.handleDelete))
 	mux.HandleFunc("GET /v1/workloads/{id}/logs", s.auth(s.handleLogs))
+	// Altare Part B: strict-limit read-back + correction.
+	mux.HandleFunc("GET /v1/workloads/{id}/limits", s.auth(s.handleGetLimits))
+	mux.HandleFunc("POST /v1/workloads/{id}/limits", s.auth(s.handleSetLimits))
 	// Phase 5: user backups of the workload's data directory.
 	mux.HandleFunc("POST /v1/workloads/{id}/backups", s.auth(s.handleBackupCreate))
 	mux.HandleFunc("POST /v1/workloads/{id}/backups/restore", s.auth(s.handleBackupRestore))
@@ -117,7 +121,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	spec := ContainerSpec{
 		Name: containerName(req.WorkloadID), Image: req.Image, Env: req.Env,
-		CPUPercent: req.CPUPercent, RAMMB: req.RAMMB,
+		CPUPercent: req.CPUPercent, RAMMB: req.RAMMB, PidsLimit: req.PidsLimit,
 	}
 	for _, p := range req.Ports {
 		spec.Ports = append(spec.Ports, PortPair{ContainerPort: p.ContainerPort, HostPort: p.HostPort})
@@ -127,11 +131,87 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	// Strict-limit read-back: inspect the fresh container and verify
+	// Docker really applied the caps. On any drift the container is
+	// removed and the create fails — an over-limit container is
+	// never left behind.
+	if err := verifyCaps(s.Docker, id, req.CPUPercent, req.RAMMB, req.PidsLimit); err != nil {
+		_ = s.Docker.RemoveContainer(id)
+		writeErr(w, err)
+		return
+	}
 	s.mu.Lock()
-	s.tracked[id] = &trackedWorkload{WorkloadID: req.WorkloadID, Name: req.Name, CPUPercent: req.CPUPercent, RAMMB: req.RAMMB}
+	s.tracked[id] = &trackedWorkload{WorkloadID: req.WorkloadID, Name: req.Name, CPUPercent: req.CPUPercent, RAMMB: req.RAMMB, PidsLimit: req.PidsLimit}
 	s.mu.Unlock()
 	s.initDataDir(id, req)
 	writeJSON(w, 201, agentproto.CreateResponse{ProviderID: "agent:" + id})
+}
+
+// verifyCaps compares a container's inspected caps with the spec it
+// was created from. MemorySwap must equal Memory (no swap beyond
+// RAM); an unset (-1) or larger MemorySwap is drift.
+func verifyCaps(d *DockerClient, id string, cpuPercent, ramMB int, pidsLimit int64) error {
+	lim, err := d.InspectLimits(id)
+	if err != nil {
+		return fmt.Errorf("limit read-back after create: %w", err)
+	}
+	switch {
+	case lim.CPUPercent != cpuPercent:
+		return fmt.Errorf("limit drift after create: NanoCpus reports %d%% CPU, spec was %d%%", lim.CPUPercent, cpuPercent)
+	case lim.RAMMB != ramMB:
+		return fmt.Errorf("limit drift after create: Memory reports %d MB, spec was %d MB", lim.RAMMB, ramMB)
+	case lim.MemorySwapMB != int64(ramMB):
+		return fmt.Errorf("limit drift after create: MemorySwap reports %d MB, must equal Memory %d MB (no swap beyond RAM)", lim.MemorySwapMB, ramMB)
+	case pidsLimit > 0 && lim.PidsLimit != pidsLimit:
+		return fmt.Errorf("limit drift after create: PidsLimit reports %d, spec was %d", lim.PidsLimit, pidsLimit)
+	}
+	return nil
+}
+
+func (s *Server) handleGetLimits(w http.ResponseWriter, r *http.Request) {
+	lim, err := s.Docker.InspectLimits(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, agentproto.LimitsResponse{
+		CPUPercent: lim.CPUPercent, RAMMB: lim.RAMMB,
+		MemorySwapMB: lim.MemorySwapMB, PidsLimit: lim.PidsLimit,
+	})
+}
+
+func (s *Server) handleSetLimits(w http.ResponseWriter, r *http.Request) {
+	var req agentproto.LimitsRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, 400, agentproto.ErrorResponse{Error: "bad request body"})
+		return
+	}
+	id := r.PathValue("id")
+	pids := req.PidsLimit
+	if pids == 0 {
+		// Keep the create-time PidsLimit when the caller does not
+		// restate it (the panel's reservation carries it, but a plain
+		// resize must not silently un-cap the container).
+		s.mu.Lock()
+		if t, ok := s.tracked[id]; ok {
+			pids = t.PidsLimit
+		}
+		s.mu.Unlock()
+	}
+	if err := s.Docker.UpdateLimits(id, req.CPUPercent, req.RAMMB, pids); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := verifyCaps(s.Docker, id, req.CPUPercent, req.RAMMB, pids); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.mu.Lock()
+	if t, ok := s.tracked[id]; ok {
+		t.CPUPercent, t.RAMMB, t.PidsLimit = req.CPUPercent, req.RAMMB, pids
+	}
+	s.mu.Unlock()
+	writeJSON(w, 200, map[string]string{"status": "limits applied"})
 }
 
 func (s *Server) lifecycle(w http.ResponseWriter, r *http.Request, fn func(string) error, done string) {

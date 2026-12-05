@@ -299,11 +299,23 @@ func (p *ProxmoxProvisioner) createLXC(w *Workload) (string, error) {
 		"ostemplate":   {p.Template},
 		"cores":        {strconv.Itoa(cores)},
 		"memory":       {strconv.Itoa(w.RAMMB)},
-		"swap":         {"0"},
+		"swap":         {strconv.Itoa(w.LXCSwapMB)},
 		"rootfs":       {fmt.Sprintf("%s:%d", p.Storage, diskGB)},
 		"net0":         {fmt.Sprintf("name=eth0,bridge=%s,ip=dhcp", p.Bridge)},
 		"unprivileged": {"1"},
 	}
+	// Altare Part B — strict limits on the create payload itself:
+	// cpulimit is the host-level cap in whole-core units, so the
+	// reservation's CPU% maps to cpuPercent/100 (100% = "1"): the
+	// container can never burst above its reservation even though
+	// `cores` (ceil) may round the visible vCPU count up. cpuunits
+	// is pinned to the Proxmox default so shares are explicit.
+	// Disk IO throttling is deliberately NOT set: Proxmox exposes it
+	// only as rootfs mount options on newer versions, and the
+	// reservation model has no IO dimension — documented in
+	// docs/ALTARE-REPORT.md.
+	form.Set("cpulimit", formatCPULimit(w.CPUPercent))
+	form.Set("cpuunits", "1024")
 	data, err := p.do("POST", "/nodes/"+p.Node+"/lxc", form)
 	if err != nil {
 		return "", err
@@ -316,7 +328,63 @@ func (p *ProxmoxProvisioner) createLXC(w *Workload) (string, error) {
 		_, _ = p.do("DELETE", fmt.Sprintf("/nodes/%s/lxc/%d", p.Node, vmid), nil)
 		return "", err
 	}
-	return pveProviderID(p.Node, vmid), nil
+	pid := pveProviderID(p.Node, vmid)
+	// Read-back verification: the node's own config must not exceed
+	// the reservation. One corrective config PUT is attempted; if
+	// the node still disagrees, the container is deleted and the
+	// create fails — a workload is never left running over its cap.
+	if err := p.verifyLXCLimits(pid, w); err != nil {
+		_, _ = p.do("DELETE", fmt.Sprintf("/nodes/%s/lxc/%d", p.Node, vmid), nil)
+		return "", err
+	}
+	return pid, nil
+}
+
+// formatCPULimit renders a CPU percent as Proxmox's cpulimit value
+// (whole-core units): 50 -> "0.5", 100 -> "1", 250 -> "2.5".
+func formatCPULimit(cpuPercent int) string {
+	return strconv.FormatFloat(float64(cpuPercent)/100, 'f', -1, 64)
+}
+
+// lxcLimitForm is the config payload that pins an LXC to a
+// reservation (used by create verification fixes, Resize and the
+// compliance worker via ApplyLimits).
+func lxcLimitForm(cpuPercent, ramMB, swapMB int) url.Values {
+	cores := int(math.Ceil(float64(cpuPercent) / 100))
+	if cores < 1 {
+		cores = 1
+	}
+	return url.Values{
+		"cores":    {strconv.Itoa(cores)},
+		"cpulimit": {formatCPULimit(cpuPercent)},
+		"cpuunits": {"1024"},
+		"memory":   {strconv.Itoa(ramMB)},
+		"swap":     {strconv.Itoa(swapMB)},
+	}
+}
+
+// verifyLXCLimits reads the container config back and asserts the
+// enforced caps do not exceed the reservation, fixing them once via
+// config PUT when they do.
+func (p *ProxmoxProvisioner) verifyLXCLimits(providerID string, w *Workload) error {
+	want := EnforcedLimits{CPUPercent: w.CPUPercent, RAMMB: w.RAMMB, DiskMB: w.DiskMB, SwapMB: w.LXCSwapMB}
+	actual, err := p.ReadLimits(providerID)
+	if err != nil {
+		return fmt.Errorf("proxmox limit read-back after create: %w", err)
+	}
+	if over, why := limitsExceed(*actual, want); over {
+		if err := p.ApplyLimits(providerID, want); err != nil {
+			return fmt.Errorf("proxmox limit read-back: node reports %s and the corrective config update failed: %w", why, err)
+		}
+		actual, err = p.ReadLimits(providerID)
+		if err != nil {
+			return fmt.Errorf("proxmox limit read-back after fix: %w", err)
+		}
+		if over, why := limitsExceed(*actual, want); over {
+			return fmt.Errorf("proxmox limit read-back: node still reports %s after a corrective update; refusing to leave an over-limit container", why)
+		}
+	}
+	return nil
 }
 
 // sanitizePVEName maps a workload name onto the [a-zA-Z0-9-] alphabet
@@ -704,6 +772,29 @@ type LXConfig struct {
 	Cores    int    `json:"cores"`
 	MemoryMB int    `json:"memory_mb"`
 	RootFS   string `json:"rootfs"`
+	// Altare Part B: the strict-limit fields. CPULimit is in
+	// whole-core units (1 = one full core), as Proxmox reports it.
+	CPULimit float64 `json:"cpulimit"`
+	CPUUnits int     `json:"cpuunits"`
+	SwapMB   int     `json:"swap_mb"`
+}
+
+// pveFlexFloat parses a Proxmox config value that may arrive as a
+// JSON number or a quoted string.
+func pveFlexFloat(raw json.RawMessage) float64 {
+	if len(raw) == 0 {
+		return 0
+	}
+	var f float64
+	if err := json.Unmarshal(raw, &f); err == nil {
+		return f
+	}
+	var str string
+	if err := json.Unmarshal(raw, &str); err == nil {
+		f, _ = strconv.ParseFloat(strings.TrimSpace(str), 64)
+		return f
+	}
+	return 0
 }
 
 // Config reads the container's config back from the node (used by tests
@@ -718,13 +809,101 @@ func (p *ProxmoxProvisioner) Config(providerID string) (*LXConfig, error) {
 		return nil, err
 	}
 	var raw struct {
-		Hostname string `json:"hostname"`
-		Cores    int    `json:"cores"`
-		Memory   int    `json:"memory"`
-		RootFS   string `json:"rootfs"`
+		Hostname string          `json:"hostname"`
+		RootFS   string          `json:"rootfs"`
+		Cores    json.RawMessage `json:"cores"`
+		Memory   json.RawMessage `json:"memory"`
+		Swap     json.RawMessage `json:"swap"`
+		CPULimit json.RawMessage `json:"cpulimit"`
+		CPUUnits json.RawMessage `json:"cpuunits"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, err
 	}
-	return &LXConfig{Hostname: raw.Hostname, Cores: raw.Cores, MemoryMB: raw.Memory, RootFS: raw.RootFS}, nil
+	return &LXConfig{
+		Hostname: raw.Hostname, RootFS: raw.RootFS,
+		Cores:    int(pveFlexFloat(raw.Cores)),
+		MemoryMB: int(pveFlexFloat(raw.Memory)),
+		SwapMB:   int(pveFlexFloat(raw.Swap)),
+		CPULimit: pveFlexFloat(raw.CPULimit),
+		CPUUnits: int(pveFlexFloat(raw.CPUUnits)),
+	}, nil
+}
+
+// ReadLimits implements LimitsChecker for LXC containers: the
+// enforced caps in panel units. CPU comes from cpulimit (the binding
+// cap); when a node reports no cpulimit, cores*100 is the honest
+// fallback (it can only over-report, which the fixer then pins).
+func (p *ProxmoxProvisioner) ReadLimits(providerID string) (*EnforcedLimits, error) {
+	if strings.HasPrefix(providerID, "pveq:") {
+		return nil, fmt.Errorf("limit read-back is implemented for LXC containers, not KVM guests")
+	}
+	cfg, err := p.Config(providerID)
+	if err != nil {
+		return nil, err
+	}
+	cpu := int(math.Round(cfg.CPULimit * 100))
+	if cfg.CPULimit == 0 {
+		cpu = cfg.Cores * 100
+	}
+	diskMB := 0
+	if i := strings.LastIndex(cfg.RootFS, ":"); i >= 0 {
+		if gb, err := strconv.Atoi(strings.TrimSpace(cfg.RootFS[i+1:])); err == nil {
+			diskMB = gb * 1024
+		}
+	}
+	return &EnforcedLimits{CPUPercent: cpu, RAMMB: cfg.MemoryMB, DiskMB: diskMB, SwapMB: cfg.SwapMB}, nil
+}
+
+// ApplyLimits implements LimitsChecker for LXC containers: one
+// config PUT pinning cores/cpulimit/cpuunits/memory/swap to the
+// reservation, plus a rootfs grow when the reservation's disk is
+// larger than the node's current volume (LXC disks never shrink).
+func (p *ProxmoxProvisioner) ApplyLimits(providerID string, lim EnforcedLimits) error {
+	_, vmid, err := parsePVEProviderID(providerID)
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(providerID, "pveq:") {
+		return fmt.Errorf("limit enforcement is implemented for LXC containers, not KVM guests")
+	}
+	swap := lim.SwapMB
+	if swap < 0 {
+		swap = 0
+	}
+	if _, err := p.do("PUT", fmt.Sprintf("/nodes/%s/lxc/%d/config", p.Node, vmid), lxcLimitForm(lim.CPUPercent, lim.RAMMB, swap)); err != nil {
+		return err
+	}
+	if lim.DiskMB > 0 {
+		cur, err := p.ReadLimits(providerID)
+		if err == nil && cur.DiskMB > 0 && lim.DiskMB > cur.DiskMB {
+			deltaGB := int(math.Ceil(float64(lim.DiskMB-cur.DiskMB) / 1024))
+			form := url.Values{"disk": {"rootfs"}, "size": {"+" + strconv.Itoa(deltaGB) + "G"}}
+			if _, err := p.do("PUT", fmt.Sprintf("/nodes/%s/lxc/%d/resize", p.Node, vmid), form); err != nil {
+				return fmt.Errorf("proxmox rootfs grow: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// Resize implements the Resizer capability for LXC containers: the
+// same strict config update as ApplyLimits (a resize can never
+// weaken the caps — the new reservation becomes the new cap).
+// KVM guests keep the honest stop-first behaviour of the service.
+func (p *ProxmoxProvisioner) Resize(providerID string, cpuPercent, ramMB, diskMB int) error {
+	if strings.HasPrefix(providerID, "pveq:") {
+		return fmt.Errorf("live resize is implemented for LXC containers, not KVM guests; stop the VM first")
+	}
+	cur, err := p.ReadLimits(providerID)
+	if err != nil {
+		return err
+	}
+	if diskMB < cur.DiskMB {
+		return fmt.Errorf("LXC disks cannot shrink (current %d MB, requested %d MB); create a new container instead", cur.DiskMB, diskMB)
+	}
+	// Swap follows the strict default on resize (0 unless the
+	// service's compliance pass re-applies a configured allowance —
+	// ApplyLimits from the service always carries the config value).
+	return p.ApplyLimits(providerID, EnforcedLimits{CPUPercent: cpuPercent, RAMMB: ramMB, DiskMB: diskMB, SwapMB: 0})
 }

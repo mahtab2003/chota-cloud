@@ -35,6 +35,15 @@ type fakeProxmox struct {
 	FailResize       bool // resize endpoint returns HTTP 500
 	// Phase 7 failure injection.
 	FailSnapshot bool // snapshot create returns HTTP 500
+	// Altare Part B: limit read-back tampering + payload recording.
+	// TamperOnce inflates reported memory until the first config PUT
+	// (the driver's corrective fix clears it); TamperAlways inflates
+	// it forever (the fix can never land).
+	TamperOnce        bool
+	TamperAlways      bool
+	LastLXCCreateForm map[string]string
+	LastLXCConfigForm map[string]string
+	LXCConfigPUTs     int
 
 	// Expected credentials.
 	Token    string // full "user@realm!id=secret" for PVEAPIToken
@@ -50,6 +59,10 @@ type fakeCT struct {
 	Status   string // running | stopped
 	// Phase 7: native snapshots (name -> snaptime).
 	Snapshots map[string]int64
+	// Altare Part B: strict-limit fields as sent by the driver.
+	CPULimit string
+	CPUUnits int
+	Swap     int
 }
 
 // fakeVM is a QEMU guest in the fake node (Phase 4). Config holds the
@@ -210,9 +223,16 @@ func (f *fakeProxmox) handleAPI(w http.ResponseWriter, r *http.Request) {
 		vmid, _ := strconv.Atoi(r.FormValue("vmid"))
 		cores, _ := strconv.Atoi(r.FormValue("cores"))
 		mem, _ := strconv.Atoi(r.FormValue("memory"))
+		swap, _ := strconv.Atoi(r.FormValue("swap"))
+		units, _ := strconv.Atoi(r.FormValue("cpuunits"))
+		f.LastLXCCreateForm = map[string]string{}
+		for k := range r.Form {
+			f.LastLXCCreateForm[k] = r.FormValue(k)
+		}
 		f.cts[vmid] = &fakeCT{
 			Hostname: r.FormValue("hostname"), Cores: cores, Memory: mem,
 			RootFS: r.FormValue("rootfs"), Status: "stopped",
+			CPULimit: r.FormValue("cpulimit"), CPUUnits: units, Swap: swap,
 		}
 		exit := "OK"
 		if f.FailCreateTask {
@@ -229,6 +249,58 @@ func (f *fakeProxmox) handleAPI(w http.ResponseWriter, r *http.Request) {
 		delete(f.cts, vmid)
 		writeData(w, 200, f.newTask("OK"))
 
+	case len(parts) == 5 && parts[0] == "nodes" && parts[2] == "lxc" && parts[4] == "config" && r.Method == http.MethodPut:
+		_ = r.ParseForm()
+		vmid, _ := strconv.Atoi(parts[3])
+		ct, ok := f.cts[vmid]
+		if !ok {
+			writeData(w, 500, nil)
+			return
+		}
+		f.LXCConfigPUTs++
+		f.LastLXCConfigForm = map[string]string{}
+		for k := range r.Form {
+			f.LastLXCConfigForm[k] = r.FormValue(k)
+		}
+		if v := r.FormValue("cores"); v != "" {
+			ct.Cores, _ = strconv.Atoi(v)
+		}
+		if v := r.FormValue("memory"); v != "" {
+			ct.Memory, _ = strconv.Atoi(v)
+		}
+		if v := r.FormValue("swap"); v != "" {
+			ct.Swap, _ = strconv.Atoi(v)
+		}
+		if v := r.FormValue("cpulimit"); v != "" {
+			ct.CPULimit = v
+		}
+		if v := r.FormValue("cpuunits"); v != "" {
+			ct.CPUUnits, _ = strconv.Atoi(v)
+		}
+		if f.TamperOnce {
+			f.TamperOnce = false // the corrective PUT landed
+		}
+		writeData(w, 200, nil)
+
+	case len(parts) == 5 && parts[0] == "nodes" && parts[2] == "lxc" && parts[4] == "resize" && r.Method == http.MethodPut:
+		_ = r.ParseForm()
+		vmid, _ := strconv.Atoi(parts[3])
+		ct, ok := f.cts[vmid]
+		if !ok {
+			writeData(w, 500, nil)
+			return
+		}
+		// size arrives as "+NG": grow the rootfs string's GB figure.
+		size := strings.TrimSuffix(strings.TrimPrefix(r.FormValue("size"), "+"), "G")
+		if delta, err := strconv.Atoi(size); err == nil {
+			if i := strings.LastIndex(ct.RootFS, ":"); i >= 0 {
+				if gb, err := strconv.Atoi(ct.RootFS[i+1:]); err == nil {
+					ct.RootFS = ct.RootFS[:i+1] + strconv.Itoa(gb+delta)
+				}
+			}
+		}
+		writeData(w, 200, f.newTask("OK"))
+
 	case len(parts) == 5 && parts[0] == "nodes" && parts[2] == "lxc" && parts[4] == "config":
 		vmid, _ := strconv.Atoi(parts[3])
 		ct, ok := f.cts[vmid]
@@ -236,9 +308,20 @@ func (f *fakeProxmox) handleAPI(w http.ResponseWriter, r *http.Request) {
 			writeData(w, 500, nil)
 			return
 		}
-		writeData(w, 200, map[string]any{
-			"hostname": ct.Hostname, "cores": ct.Cores, "memory": ct.Memory, "rootfs": ct.RootFS,
-		})
+		mem := ct.Memory
+		if f.TamperAlways || f.TamperOnce {
+			mem = ct.Memory * 2 // node reports double the reserved RAM
+		}
+		out := map[string]any{
+			"hostname": ct.Hostname, "cores": ct.Cores, "memory": mem, "rootfs": ct.RootFS,
+			"swap": ct.Swap, "cpuunits": ct.CPUUnits,
+		}
+		if ct.CPULimit != "" {
+			if fl, err := strconv.ParseFloat(ct.CPULimit, 64); err == nil {
+				out["cpulimit"] = fl
+			}
+		}
+		writeData(w, 200, out)
 
 	case len(parts) == 6 && parts[0] == "nodes" && parts[2] == "lxc" && parts[4] == "status" && parts[5] == "current":
 		vmid, _ := strconv.Atoi(parts[3])

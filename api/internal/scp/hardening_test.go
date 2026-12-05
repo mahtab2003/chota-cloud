@@ -63,15 +63,15 @@ func TestHardenConfigValidationRejectsAbsurd(t *testing.T) {
 	s, _, _ := newTestService(t)
 	admin, _ := s.CreateAccount("cfg-admin2", "password-123", "admin")
 	bad := map[string]string{
-		"snapshot.price_cents":        "-5",        // negative price
-		"conversion.tokens_per_credit": "0",        // zero ratio
-		"conversion.tokens_per_credit2": "10",      // unknown key (suffix)
-		"pool.starter_cpu":            "0",          // below min
-		"pool.starter_cpu2":           "100",        // unknown key
-		"funds.pack_cents":            "[]",         // empty packs
-		"funds.pack_cents ":           "[100]",      // unknown key w/ space -> not a key
-		"rewards.daily_tokens":        "abc",        // not a number
-		"funds.pack_cents_x":          "[100,500]",  // unknown key
+		"snapshot.price_cents":          "-5",        // negative price
+		"conversion.tokens_per_credit":  "0",         // zero ratio
+		"conversion.tokens_per_credit2": "10",        // unknown key (suffix)
+		"pool.starter_cpu":              "0",         // below min
+		"pool.starter_cpu2":             "100",       // unknown key
+		"funds.pack_cents":              "[]",        // empty packs
+		"funds.pack_cents ":             "[100]",     // unknown key w/ space -> not a key
+		"rewards.daily_tokens":          "abc",       // not a number
+		"funds.pack_cents_x":            "[100,500]", // unknown key
 	}
 	for k, v := range bad {
 		if _, err := s.SetConfig(admin, strings.TrimSpace(k), v); err == nil {
@@ -496,7 +496,7 @@ func TestHardenCRUDGuards(t *testing.T) {
 	if err != nil || secret == "" {
 		t.Fatalf("register node: %v", err)
 	}
-	if _, err := s.UpdateNode(admin, n.ID, "crud-node-2", "", "", 200, 2048, 20480); err != nil {
+	if _, err := s.UpdateNode(admin, n.ID, "crud-node-2", "", "", 200, 2048, 20480, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DeleteNode(admin, n.ID); err != nil {
@@ -602,7 +602,10 @@ func TestHardenSimultaneousSpendsNeverNegative(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		wg.Add(3)
 		go func(i int) { defer wg.Done(); _, _, _ = s.BuyStoreItem(a, "cpu-50", fmt.Sprintf("race-store-%d", i)) }(i)
-		go func(i int) { defer wg.Done(); _, _, _ = s.BuyMembership(a, "plus", false, fmt.Sprintf("race-mem-%d", i)) }(i)
+		go func(i int) {
+			defer wg.Done()
+			_, _, _ = s.BuyMembership(a, "plus", false, fmt.Sprintf("race-mem-%d", i))
+		}(i)
 		go func(i int) { defer wg.Done(); _, _ = s.ConvertTokensToCredits(a, 10, fmt.Sprintf("race-conv-%d", i)) }(i)
 	}
 	wg.Wait()

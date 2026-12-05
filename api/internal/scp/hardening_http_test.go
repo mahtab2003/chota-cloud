@@ -217,4 +217,3 @@ func TestHardenSPAFallback(t *testing.T) {
 		}
 	}
 }
-

@@ -106,11 +106,17 @@ type Workload struct {
 	// suspend-then-delete path. Paid workloads consume NO pool, burn
 	// NO Runtime, are never queued, limbo-parked, allowance-cut or
 	// enforcement-suspended (Plan v2 §10/§12).
-	Paid         bool       `json:"paid,omitempty"`
-	PriceCents   int64      `json:"price_cents,omitempty"`
-	BillingState string     `json:"billing_state,omitempty"`
-	NextChargeAt *time.Time `json:"next_charge_at,omitempty"`
-	PastDueSince *time.Time `json:"past_due_since,omitempty"`
+	Paid       bool  `json:"paid,omitempty"`
+	PriceCents int64 `json:"price_cents,omitempty"`
+	// Altare pass (Part B): transient strict-limit driver inputs,
+	// resolved from config at create/resize time, never persisted:
+	// LXCSwapMB is the swap the LXC driver must enforce (default 0),
+	// DockerPidsLimit the PidsLimit the agent must set.
+	LXCSwapMB       int        `json:"-"`
+	DockerPidsLimit int64      `json:"-"`
+	BillingState    string     `json:"billing_state,omitempty"`
+	NextChargeAt    *time.Time `json:"next_charge_at,omitempty"`
+	PastDueSince    *time.Time `json:"past_due_since,omitempty"`
 	// Computed read-model fields (set on List/Get, never persisted):
 	// queue position in the fairness order, idle age, and the next
 	// limbo transition deadlines for the parked/hibernated states.
@@ -238,18 +244,22 @@ type AuditEntry struct {
 // "mock" nodes exist for dev/tests. Capacity is what the operator says the
 // host offers the platform; Used* is what the node's heartbeat reports.
 type Node struct {
-	ID              string     `json:"id"`
-	Name            string     `json:"name"`
-	Driver          string     `json:"driver"` // mock | proxmox | agent
-	Endpoint        string     `json:"endpoint,omitempty"`
-	PVENode         string     `json:"pve_node,omitempty"`
-	CapacityCPU     int        `json:"capacity_cpu_percent"`
-	CapacityRAMMB   int        `json:"capacity_ram_mb"`
-	CapacityDiskMB  int        `json:"capacity_disk_mb"`
-	UsedCPU         int        `json:"used_cpu_percent"`
-	UsedRAMMB       int        `json:"used_ram_mb"`
-	UsedDiskMB      int        `json:"used_disk_mb"`
-	RunningCount    int        `json:"running_count"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Driver         string `json:"driver"` // mock | proxmox | agent
+	Endpoint       string `json:"endpoint,omitempty"`
+	PVENode        string `json:"pve_node,omitempty"`
+	CapacityCPU    int    `json:"capacity_cpu_percent"`
+	CapacityRAMMB  int    `json:"capacity_ram_mb"`
+	CapacityDiskMB int    `json:"capacity_disk_mb"`
+	UsedCPU        int    `json:"used_cpu_percent"`
+	UsedRAMMB      int    `json:"used_ram_mb"`
+	UsedDiskMB     int    `json:"used_disk_mb"`
+	RunningCount   int    `json:"running_count"`
+	// Location is the node's region label (Altare pass): the wizard's
+	// Region & Node step groups nodes by it. Empty = the platform
+	// default region from config.
+	Location        string     `json:"location,omitempty"`
 	Status          string     `json:"status"` // online | offline (derived from heartbeat age)
 	LastHeartbeatAt *time.Time `json:"last_heartbeat_at,omitempty"`
 	CreatedAt       time.Time  `json:"created_at"`
@@ -425,6 +435,7 @@ func (s *Store) migrate() error {
 			capacity_disk_mb INTEGER NOT NULL DEFAULT 0,
 			used_cpu INTEGER NOT NULL DEFAULT 0, used_ram_mb INTEGER NOT NULL DEFAULT 0,
 			used_disk_mb INTEGER NOT NULL DEFAULT 0, running_count INTEGER NOT NULL DEFAULT 0,
+			location TEXT NOT NULL DEFAULT '',
 			last_heartbeat_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)`,
 		// Phase 6 tables: economy + claims + enforcement.
 		`CREATE TABLE IF NOT EXISTS store_purchases(
@@ -570,6 +581,8 @@ func (s *Store) migrate() error {
 		`ALTER TABLE workloads ADD COLUMN billing_state TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE workloads ADD COLUMN next_charge_at TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE workloads ADD COLUMN past_due_since TEXT NOT NULL DEFAULT ''`,
+		// Altare pass column additions (node region label).
+		`ALTER TABLE nodes ADD COLUMN location TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := s.db.Exec(q); err != nil && !strings.Contains(err.Error(), "duplicate column") && !strings.Contains(err.Error(), "already exists") {
 			return fmt.Errorf("migrate alter: %w", err)

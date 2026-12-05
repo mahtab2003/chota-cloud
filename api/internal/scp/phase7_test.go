@@ -50,11 +50,11 @@ func TestPaidPriceMathAgainstPlanFigures(t *testing.T) {
 		cpu, ram, disk int
 		want           int64
 	}{
-		{100, 1024, 10240, 200},   // 1 thread + 1 GB = EUR 2 — the plan's "from EUR 2/month"
-		{50, 512, 5120, 200},      // sub-unit sizes round up to 1 thread / 1 GB, floor EUR 2
-		{200, 2048, 10240, 400},   // 2 threads + 2 GB
-		{150, 1536, 10240, 400},   // ceil: 2 threads, 2 GB
-		{300, 3072, 102400, 600},  // 3 + 3, storage at the included 100 GB ceiling
+		{100, 1024, 10240, 200},  // 1 thread + 1 GB = EUR 2 — the plan's "from EUR 2/month"
+		{50, 512, 5120, 200},     // sub-unit sizes round up to 1 thread / 1 GB, floor EUR 2
+		{200, 2048, 10240, 400},  // 2 threads + 2 GB
+		{150, 1536, 10240, 400},  // ceil: 2 threads, 2 GB
+		{300, 3072, 102400, 600}, // 3 + 3, storage at the included 100 GB ceiling
 		{1000, 10240, 102400, 2000},
 	}
 	for _, c := range cases {

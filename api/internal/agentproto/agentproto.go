@@ -29,6 +29,28 @@ type CreateRequest struct {
 	Ports      []PortBinding     `json:"ports,omitempty"`
 	CPUPercent int               `json:"cpu_percent"`
 	RAMMB      int               `json:"ram_mb"`
+	// PidsLimit is the strict cap on processes/threads inside the
+	// container (Altare Part B); 0 = leave the engine default.
+	PidsLimit int64 `json:"pids_limit,omitempty"`
+}
+
+// LimitsRequest asks the agent to force a container's caps to these
+// values (compliance corrections + live resize).
+type LimitsRequest struct {
+	CPUPercent int   `json:"cpu_percent"`
+	RAMMB      int   `json:"ram_mb"`
+	PidsLimit  int64 `json:"pids_limit,omitempty"`
+}
+
+// LimitsResponse reports the caps Docker actually enforces for a
+// container, read back from inspect: CPU percent (from NanoCpus),
+// RAM MB (from Memory), the MemorySwap ceiling in MB (-1 when the
+// engine reports it unset) and the PidsLimit (0 = unset/unlimited).
+type LimitsResponse struct {
+	CPUPercent   int   `json:"cpu_percent"`
+	RAMMB        int   `json:"ram_mb"`
+	MemorySwapMB int64 `json:"memory_swap_mb"`
+	PidsLimit    int64 `json:"pids_limit"`
 }
 
 // CreateResponse returns the provider id ("agent:<container id>").

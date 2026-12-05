@@ -82,6 +82,23 @@ var configDefs = []ConfigDef{
 	{"invite.retention_days", "int", "7", 0, 365, "Invite retention hold before Credits pay out (days)"},
 	{"boost.reversal_days", "int", "14", 0, 365, "Boost ending inside this window reverses its reward (days)"},
 	{"conversion.tokens_per_credit", "int", "10", 1, 100000, "Token -> Credit conversion ratio: N Tokens buy 1 Credit (DECIDED 10:1)"},
+	// Altare pass: strict resource limitation (Part B). Caps are the
+	// largest size a single workload of that engine may reserve; the
+	// compliance worker re-reads enforced limits from the engine and
+	// corrects (or stops) drifted workloads.
+	{"limits.strict_enabled", "int", "1", 0, 1, "Strict resource limits: engine caps equal the reservation, verified by read-back (1 = on)"},
+	{"limits.lxc_max_cpu_percent", "int", "1000", 1, 100000, "Strict cap: max CPU percent for one LXC container"},
+	{"limits.lxc_max_ram_mb", "int", "65536", 1, 1048576, "Strict cap: max RAM (MB) for one LXC container"},
+	{"limits.lxc_max_disk_mb", "int", "102400", 1, 10485760, "Strict cap: max disk (MB) for one LXC container"},
+	{"limits.lxc_swap_mb", "int", "0", 0, 1048576, "LXC swap (MB) enforced on the node; 0 = no swap (strict default)"},
+	{"limits.docker_max_cpu_percent", "int", "1000", 1, 100000, "Strict cap: max CPU percent for one Docker application"},
+	{"limits.docker_max_ram_mb", "int", "65536", 1, 1048576, "Strict cap: max RAM (MB) for one Docker application"},
+	{"limits.docker_max_disk_mb", "int", "102400", 1, 10485760, "Strict cap: max disk (MB) for one Docker application"},
+	{"limits.docker_pids_limit", "int", "512", 0, 1000000, "Docker PidsLimit enforced per container (0 = engine default)"},
+	{"limits.compliance_minutes", "int", "5", 1, 1440, "Compliance worker: minutes between enforced-limit re-reads per workload"},
+	{"limits.create_per_hour", "int", "10", 0, 100000, "Create rate limit per account per hour (0 = off); excess creates get HTTP 429"},
+	{"limits.max_workloads_per_account", "int", "0", 0, 100000, "Workload quota per account (0 = no quota); shown as used/total in the panel"},
+	{"platform.default_region", "json", `"Frankfurt, Germany"`, 0, 0, "Region label for nodes without their own location (JSON string)"},
 }
 
 var configDefByKey = func() map[string]ConfigDef {

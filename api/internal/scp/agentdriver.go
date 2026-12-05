@@ -89,6 +89,7 @@ func (d *AgentProvisioner) Create(w *Workload) (string, error) {
 	req := agentproto.CreateRequest{
 		WorkloadID: w.ID, Name: w.Name, Image: w.Image,
 		Env: w.Env, CPUPercent: w.CPUPercent, RAMMB: w.RAMMB,
+		PidsLimit: w.DockerPidsLimit,
 	}
 	if t, ok := TemplateByID(w.TemplateID); ok {
 		for i, cp := range t.ContainerPorts {
@@ -179,6 +180,65 @@ func (d *AgentProvisioner) DeleteBackup(providerID, archiveRef string) error {
 	}
 	_, err = d.do("DELETE", "/v1/workloads/"+id+"/backups/"+archiveRef, nil)
 	return err
+}
+
+// --- Altare Part B: strict limits over the agent API ---
+
+// ReadLimits implements LimitsChecker: the agent inspects the
+// container and reports the caps Docker enforces. DiskMB is 0:
+// Docker has no per-container disk cap in this platform's model
+// (the disk reservation is panel-side accounting), so disk is never
+// drift-compared for Docker workloads.
+func (d *AgentProvisioner) ReadLimits(providerID string) (*EnforcedLimits, error) {
+	id, err := containerID(providerID)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := d.do("GET", "/v1/workloads/"+id+"/limits", nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp agentproto.LimitsResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("agent limits: bad response")
+	}
+	// Swap is reported as HEADROOM above RAM (MemorySwap - Memory):
+	// the reservation allows 0 headroom. An unset MemorySwap (-1)
+	// means Docker's own default (2x RAM) applies, so it is reported
+	// as full-RAM headroom — drift either way.
+	headroom := int64(0)
+	switch {
+	case resp.MemorySwapMB < 0:
+		headroom = int64(resp.RAMMB)
+	case resp.MemorySwapMB > int64(resp.RAMMB):
+		headroom = resp.MemorySwapMB - int64(resp.RAMMB)
+	}
+	return &EnforcedLimits{
+		CPUPercent: resp.CPUPercent, RAMMB: resp.RAMMB,
+		SwapMB: int(headroom), PidsLimit: resp.PidsLimit,
+	}, nil
+}
+
+// ApplyLimits implements LimitsChecker: the agent updates the
+// container's caps (Docker applies them live) and re-verifies by
+// inspect before reporting success.
+func (d *AgentProvisioner) ApplyLimits(providerID string, lim EnforcedLimits) error {
+	id, err := containerID(providerID)
+	if err != nil {
+		return err
+	}
+	_, err = d.do("POST", "/v1/workloads/"+id+"/limits", agentproto.LimitsRequest{
+		CPUPercent: lim.CPUPercent, RAMMB: lim.RAMMB, PidsLimit: lim.PidsLimit,
+	})
+	return err
+}
+
+// Resize implements the Resizer capability for agent workloads: a
+// live limits update (the new reservation becomes the new cap). The
+// PidsLimit is restated by the agent from its tracked spec when the
+// request omits it.
+func (d *AgentProvisioner) Resize(providerID string, cpuPercent, ramMB, diskMB int) error {
+	return d.ApplyLimits(providerID, EnforcedLimits{CPUPercent: cpuPercent, RAMMB: ramMB, DiskMB: diskMB, SwapMB: -1})
 }
 
 // Logs returns the container's log tail (implements LogTailer).

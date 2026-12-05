@@ -31,6 +31,9 @@ type fakeDockerContainer struct {
 	Name  string
 	Image string
 	State string
+	// HostConfig stored from create/update bodies; inspect reads
+	// it back like a real daemon (Altare Part B).
+	HostConfig map[string]any
 }
 
 func newFakeDockerAPI(t *testing.T) *fakeDockerAPI {
@@ -84,7 +87,8 @@ func (f *fakeDockerAPI) handle(w http.ResponseWriter, r *http.Request) {
 		f.seq++
 		id := fmt.Sprintf("scpcontainer%04d", f.seq)
 		img, _ := body["Image"].(string)
-		f.containers[id] = &fakeDockerContainer{ID: id, Name: r.URL.Query().Get("name"), Image: img, State: "created"}
+		hc, _ := body["HostConfig"].(map[string]any)
+		f.containers[id] = &fakeDockerContainer{ID: id, Name: r.URL.Query().Get("name"), Image: img, State: "created", HostConfig: hc}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(201)
 		_ = json.NewEncoder(w).Encode(map[string]string{"Id": id})
@@ -103,6 +107,23 @@ func (f *fakeDockerAPI) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch {
+		case r.Method == "GET" && len(parts) == 2 && parts[1] == "json":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": c.ID, "HostConfig": c.HostConfig})
+		case r.Method == "POST" && len(parts) == 2 && parts[1] == "update":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				derr(400, "bad body")
+				return
+			}
+			if c.HostConfig == nil {
+				c.HostConfig = map[string]any{}
+			}
+			for k, v := range body {
+				c.HostConfig[k] = v
+			}
+			w.WriteHeader(200)
+			_ = json.NewEncoder(w).Encode(map[string]any{})
 		case r.Method == "POST" && len(parts) == 2 && parts[1] == "start":
 			c.State = "running"
 			w.WriteHeader(204)

@@ -34,6 +34,9 @@ type VMTemplate struct {
 	DefaultCPU    int `json:"default_cpu_percent"`
 	DefaultRAMMB  int `json:"default_ram_mb"`
 	DefaultDiskMB int `json:"default_disk_mb"`
+	// Category groups the template in the create wizard; VM images
+	// are always "machines".
+	Category string `json:"category,omitempty"`
 }
 
 var vmTemplateCatalogue = []VMTemplate{
@@ -61,6 +64,11 @@ var vmTemplateCatalogue = []VMTemplate{
 func VMTemplates() []VMTemplate {
 	out := make([]VMTemplate, len(vmTemplateCatalogue))
 	copy(out, vmTemplateCatalogue)
+	for i := range out {
+		if out[i].Category == "" {
+			out[i].Category = "machines"
+		}
+	}
 	return out
 }
 

@@ -5,3 +5,6 @@ web/dist/
 api/server
 .DS_Store
 .env
+
+# node-agent test byproducts
+scp-agent-data/

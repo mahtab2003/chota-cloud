@@ -41,10 +41,17 @@ type MockProvisioner struct {
 	// honesty rule as backups: recorded handles, no real data.
 	snapshots   map[string]map[string]string
 	snapshotSeq int
+	// Altare Part B: enforced limits per instance (providerID ->
+	// caps). Set from the reservation at Create; changed by
+	// ApplyLimits or by tests injecting drift via SetLimits.
+	limits map[string]EnforcedLimits
+	// FailApplyLimits makes ApplyLimits fail (compliance tests:
+	// uncorrectable drift must stop the workload).
+	FailApplyLimits bool
 }
 
 func NewMockProvisioner() *MockProvisioner {
-	return &MockProvisioner{instances: map[string]string{}, backups: map[string]map[string]string{}, snapshots: map[string]map[string]string{}}
+	return &MockProvisioner{instances: map[string]string{}, backups: map[string]map[string]string{}, snapshots: map[string]map[string]string{}, limits: map[string]EnforcedLimits{}}
 }
 
 func (m *MockProvisioner) Create(w *Workload) (string, error) {
@@ -58,7 +65,53 @@ func (m *MockProvisioner) Create(w *Workload) (string, error) {
 	id := fmt.Sprintf("mock-%s-%d", w.Kind, m.seq)
 	m.instances[id] = "stopped"
 	m.calls = append(m.calls, "create:"+id)
+	// The mock enforces exactly the reservation, like the real
+	// engines do after this pass (tests can drift it via SetLimits).
+	lim := EnforcedLimits{CPUPercent: w.CPUPercent, RAMMB: w.RAMMB, DiskMB: w.DiskMB, SwapMB: -1}
+	if w.Kind == "container" {
+		lim.SwapMB = w.LXCSwapMB
+	}
+	if w.Kind == "game" {
+		lim.SwapMB = 0 // Docker swap headroom above RAM
+		lim.PidsLimit = w.DockerPidsLimit
+	}
+	m.limits[id] = lim
 	return id, nil
+}
+
+// ReadLimits implements LimitsChecker for the mock driver.
+func (m *MockProvisioner) ReadLimits(providerID string) (*EnforcedLimits, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	lim, ok := m.limits[providerID]
+	if !ok {
+		return nil, fmt.Errorf("mock provisioner: unknown instance %s", providerID)
+	}
+	return &lim, nil
+}
+
+// ApplyLimits implements LimitsChecker for the mock driver.
+func (m *MockProvisioner) ApplyLimits(providerID string, lim EnforcedLimits) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.FailApplyLimits {
+		return fmt.Errorf("mock provisioner: ApplyLimits disabled by test hook")
+	}
+	if _, ok := m.instances[providerID]; !ok {
+		return fmt.Errorf("mock provisioner: unknown instance %s", providerID)
+	}
+	m.limits[providerID] = lim
+	m.calls = append(m.calls, "apply-limits:"+providerID)
+	return nil
+}
+
+// SetLimits is the drift-injection hook for compliance tests: it
+// rewrites the mock's enforced caps behind the service's back, the
+// way a tampered or drifted node would present.
+func (m *MockProvisioner) SetLimits(providerID string, lim EnforcedLimits) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.limits[providerID] = lim
 }
 
 func (m *MockProvisioner) Start(providerID string) error {
@@ -92,6 +145,7 @@ func (m *MockProvisioner) Delete(providerID string) error {
 	delete(m.instances, providerID)
 	delete(m.backups, providerID)
 	delete(m.snapshots, providerID)
+	delete(m.limits, providerID)
 	m.calls = append(m.calls, "delete:"+providerID)
 	return nil
 }

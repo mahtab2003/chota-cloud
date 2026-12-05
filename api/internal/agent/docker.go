@@ -104,6 +104,45 @@ type ContainerSpec struct {
 	Ports      []PortPair
 	CPUPercent int
 	RAMMB      int
+	// PidsLimit caps processes/threads in the container (strict
+	// limits); 0 = leave unset.
+	PidsLimit int64
+}
+
+// cpuShares maps a CPU percent onto Docker's relative weight:
+// 100% (one full core of entitlement) = the conventional 1024.
+func cpuShares(cpuPercent int) int64 {
+	if cpuPercent <= 0 {
+		return 1024
+	}
+	return int64(cpuPercent) * 1024 / 100
+}
+
+// hostConfig builds the strict HostConfig for a spec: hard caps
+// equal to the reservation. MemorySwap == Memory means the
+// container may not swap beyond its RAM (Docker semantics: total
+// memory+swap ceiling equals RAM, i.e. no swap headroom).
+// NoNewPrivileges is set (it does not break game servers — they
+// never legitimately gain privileges via setuid binaries);
+// ReadonlyRootfs is deliberately NOT set: game servers write world
+// data outside their data volume (configs, logs, caches in the
+// image's working directory), so a read-only rootfs would break
+// them — the trade-off is documented in docs/ALTARE-REPORT.md.
+func hostConfig(spec ContainerSpec, bindings map[string][]map[string]string) map[string]any {
+	mem := int64(spec.RAMMB) * 1024 * 1024
+	hc := map[string]any{
+		"PortBindings":  bindings,
+		"Memory":        mem,
+		"MemorySwap":    mem,
+		"NanoCpus":      int64(spec.CPUPercent) * 10_000_000, // 100% == 1 CPU == 1e9
+		"CpuShares":     cpuShares(spec.CPUPercent),
+		"SecurityOpt":   []string{"no-new-privileges"},
+		"RestartPolicy": map[string]string{"Name": "unless-stopped"},
+	}
+	if spec.PidsLimit > 0 {
+		hc["PidsLimit"] = spec.PidsLimit
+	}
+	return hc
 }
 
 // PortPair is one container->host port binding.
@@ -131,12 +170,7 @@ func (c *DockerClient) CreateContainer(spec ContainerSpec) (string, error) {
 		"Image":        spec.Image,
 		"Env":          envList,
 		"ExposedPorts": exposed,
-		"HostConfig": map[string]any{
-			"PortBindings":  bindings,
-			"Memory":        int64(spec.RAMMB) * 1024 * 1024,
-			"NanoCpus":      int64(spec.CPUPercent) * 10_000_000, // 100% == 1 CPU == 1e9
-			"RestartPolicy": map[string]string{"Name": "unless-stopped"},
-		},
+		"HostConfig":   hostConfig(spec, bindings),
 	}
 	raw, err := c.do("POST", "/containers/create?name="+url.QueryEscape(spec.Name), body)
 	if err != nil {
@@ -149,6 +183,64 @@ func (c *DockerClient) CreateContainer(spec ContainerSpec) (string, error) {
 		return "", fmt.Errorf("docker create: bad response")
 	}
 	return resp.ID, nil
+}
+
+// ContainerLimits is a container's enforced caps in panel units,
+// read back from Docker inspect.
+type ContainerLimits struct {
+	CPUPercent   int
+	RAMMB        int
+	MemorySwapMB int64 // -1 = engine reports unset
+	PidsLimit    int64
+}
+
+// InspectLimits reads a container's enforced caps back from Docker
+// (GET /containers/{id}/json) — the read-back half of strict limits.
+func (c *DockerClient) InspectLimits(id string) (*ContainerLimits, error) {
+	raw, err := c.do("GET", "/containers/"+id+"/json", nil)
+	if err != nil {
+		return nil, err
+	}
+	var insp struct {
+		HostConfig struct {
+			Memory     int64 `json:"Memory"`
+			MemorySwap int64 `json:"MemorySwap"`
+			NanoCpus   int64 `json:"NanoCpus"`
+			PidsLimit  int64 `json:"PidsLimit"`
+		} `json:"HostConfig"`
+	}
+	if err := json.Unmarshal(raw, &insp); err != nil {
+		return nil, fmt.Errorf("docker inspect: %w", err)
+	}
+	out := &ContainerLimits{
+		CPUPercent: int(insp.HostConfig.NanoCpus / 10_000_000),
+		RAMMB:      int(insp.HostConfig.Memory / (1024 * 1024)),
+		PidsLimit:  insp.HostConfig.PidsLimit,
+	}
+	if insp.HostConfig.MemorySwap > 0 {
+		out.MemorySwapMB = insp.HostConfig.MemorySwap / (1024 * 1024)
+	} else {
+		out.MemorySwapMB = -1 // engine reports unset
+	}
+	return out, nil
+}
+
+// UpdateLimits forces a container's caps via POST
+// /containers/{id}/update (Docker applies CPU/memory limits to
+// running containers live).
+func (c *DockerClient) UpdateLimits(id string, cpuPercent, ramMB int, pidsLimit int64) error {
+	mem := int64(ramMB) * 1024 * 1024
+	body := map[string]any{
+		"Memory":     mem,
+		"MemorySwap": mem,
+		"NanoCpus":   int64(cpuPercent) * 10_000_000,
+		"CpuShares":  cpuShares(cpuPercent),
+	}
+	if pidsLimit > 0 {
+		body["PidsLimit"] = pidsLimit
+	}
+	_, err := c.do("POST", "/containers/"+id+"/update", body)
+	return err
 }
 
 func (c *DockerClient) StartContainer(id string) error {

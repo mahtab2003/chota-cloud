@@ -87,6 +87,8 @@ type Service struct {
 	// Hardening phase: entry-based config + role capability cache
 	// (see harden.go). Seeded lazily from the pre-hardening defaults.
 	hs *hardenState
+	// cs throttles the strict-limits compliance worker (limits.go).
+	cs *complianceState
 	// writeMu serialises pool + ledger mutations (the plan's per-account
 	// lock; a single platform-wide lock is the conservative Phase 1 form).
 	writeMu sync.Mutex
@@ -648,6 +650,10 @@ type CreateOpts struct {
 	// pool reservation, no Runtime burn, no start queue, no limbo.
 	// The first month is charged atomically with the create.
 	Paid bool
+	// NodeID pins the create to one registered node (Altare wizard
+	// Region & Node step). The node's driver must fit the kind and
+	// the node must be online; "" = automatic placement.
+	NodeID string
 }
 
 // Host port allocation range for template workloads (Phase 3). Ports
@@ -787,8 +793,26 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 	if cpu <= 0 || cpu > 1000 || ram <= 0 || ram > 65536 || disk <= 0 || disk > 102400 {
 		return nil, fmt.Errorf("%w: size out of allowed range", ErrValidation)
 	}
+	// Altare Part B: per-kind strict caps (config) — also 400s, but
+	// with the engine cap named. The server NEVER trusts a client's
+	// size claims: every create is re-validated here regardless of
+	// what the wizard showed.
+	if err := s.validateStrictCaps(kind, cpu, ram, disk); err != nil {
+		return nil, err
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	// Altare Part B: optional per-account workload quota (config,
+	// default off). Counted on live rows, paid included.
+	if q := s.cfgInt("limits.max_workloads_per_account", 0); q > 0 {
+		var n int
+		if err := s.store.queryRow(`SELECT COUNT(*) FROM workloads WHERE account_id=?`, a.ID).Scan(&n); err != nil {
+			return nil, err
+		}
+		if n >= q {
+			return nil, fmt.Errorf("%w: workload quota reached: this account may hold at most %d workloads", ErrValidation, q)
+		}
+	}
 	pool, err := s.PoolFor(a)
 	if err != nil {
 		return nil, err
@@ -827,8 +851,38 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 	if driverPref == "agent" && kind != "game" {
 		return nil, fmt.Errorf("%w: agent driver supports game/app workloads only", ErrValidation)
 	}
+	// Altare wizard: an explicit node pin is re-validated server-side
+	// (the client never decides placement): the node must exist, be
+	// online, and its driver must fit the kind.
+	var forcedNode *Node
+	if o.NodeID != "" {
+		if driverPref == "mock" {
+			return nil, fmt.Errorf("%w: cannot pin a node with the mock driver", ErrValidation)
+		}
+		fn, err := s.nodeByID(o.NodeID)
+		if err != nil {
+			return nil, fmt.Errorf("%w: unknown node %q", ErrValidation, o.NodeID)
+		}
+		if fn.Status != "online" {
+			return nil, fmt.Errorf("%w: node %q is not online", ErrValidation, fn.Name)
+		}
+		if fn.Driver == "agent" && kind != "game" {
+			return nil, fmt.Errorf("%w: node %q is a Docker agent node and only runs game/app workloads", ErrValidation, fn.Name)
+		}
+		if fn.Driver == "proxmox" && kind != "container" && kind != "vm" {
+			return nil, fmt.Errorf("%w: node %q is a Proxmox node and only runs containers and VMs", ErrValidation, fn.Name)
+		}
+		if fn.Driver != "agent" && fn.Driver != "proxmox" {
+			return nil, fmt.Errorf("%w: node %q cannot host workloads directly", ErrValidation, fn.Name)
+		}
+		forcedNode = fn
+	}
 	if (kind == "container" || kind == "vm") && driverPref != "mock" && driverPref != "agent" {
-		if node := s.pickProxmoxNode(); node != nil {
+		node := s.pickProxmoxNode()
+		if forcedNode != nil {
+			node = forcedNode
+		}
+		if node != nil {
 			d, err := s.driverForNode(node)
 			if err != nil {
 				return nil, err
@@ -840,7 +894,11 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 		}
 	}
 	if kind == "game" && driverPref != "mock" {
-		if node := s.pickAgentNode(); node != nil {
+		node := s.pickAgentNode()
+		if forcedNode != nil {
+			node = forcedNode
+		}
+		if node != nil {
 			d, err := s.driverForNode(node)
 			if err != nil {
 				return nil, err
@@ -915,6 +973,7 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 	w.CIUser = o.CIUser
 	w.CIPassword = o.CIPassword // transient: handed to the driver below, never persisted
 	w.SSHKeys = o.SSHKeys
+	s.applyLimitInputs(w) // Altare Part B: strict-limit driver inputs (transient)
 	// Phase 5 start queue: if the target node (or the mock platform)
 	// is at capacity, the create is QUEUED instead of failing or
 	// provisioning. The pool reservation is still taken (the row is
@@ -1189,6 +1248,7 @@ func (s *Service) StartWorkload(a *Account, id string) (*Workload, error) {
 func (s *Service) startViaDriver(a *Account, w *Workload) error {
 	prov := s.provFor(w)
 	if w.ProviderID == "" {
+		s.applyLimitInputs(w) // reloaded rows carry no transient inputs
 		pid, err := prov.Create(w)
 		if err != nil {
 			return err

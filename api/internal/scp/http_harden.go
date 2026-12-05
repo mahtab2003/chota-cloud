@@ -396,11 +396,12 @@ func (s *Server) handleAdminNodeUpdate(w http.ResponseWriter, r *http.Request, a
 		CapacityCPU   int    `json:"capacity_cpu_percent"`
 		CapacityRAMMB int    `json:"capacity_ram_mb"`
 		CapacityDisk  int    `json:"capacity_disk_mb"`
+		Location      string `json:"location"`
 	}
 	if !decode(w, r, &b) {
 		return
 	}
-	n, err := s.svc.UpdateNode(a, r.PathValue("id"), b.Name, b.Endpoint, b.PVENode, b.CapacityCPU, b.CapacityRAMMB, b.CapacityDisk)
+	n, err := s.svc.UpdateNode(a, r.PathValue("id"), b.Name, b.Endpoint, b.PVENode, b.CapacityCPU, b.CapacityRAMMB, b.CapacityDisk, b.Location)
 	if err != nil {
 		writeErr(w, err)
 		return

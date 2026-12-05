@@ -544,7 +544,7 @@ func (s *Service) settlePaidWorkload(id string, now time.Time, res *PaidTickResu
 			fmt.Sprintf("%s %s renewed for %d EUR cents; next renewal %s", w.Kind, w.Name, w.PriceCents, fmtT(next)))
 		res.Renewed++
 	case "past_due":
-		if w.PastDueSince != nil && !now.Before(w.PastDueSince.Add(time.Duration(s.cfgI("paid.grace_days", PaidPastDueGraceDays)) * 24 * time.Hour)) {
+		if w.PastDueSince != nil && !now.Before(w.PastDueSince.Add(time.Duration(s.cfgI("paid.grace_days", PaidPastDueGraceDays))*24*time.Hour)) {
 			if err := s.deleteWorkloadFully(w); err != nil {
 				s.audit(w.AccountID, "system", "paid.delete_failed", w.Name+": "+err.Error())
 				return nil

@@ -26,6 +26,9 @@ type fakeDocker struct {
 	lastCreate map[string]any // decoded body of the last containers/create
 
 	FailPull bool // images/create returns 500
+	// TamperMemoryOnInspect makes the inspect endpoint report double
+	// the stored Memory (create read-back drift injection).
+	TamperMemoryOnInspect bool
 }
 
 type fakeContainer struct {
@@ -33,6 +36,9 @@ type fakeContainer struct {
 	Name  string
 	Image string
 	State string // created | running | exited
+	// HostConfig as stored from the create/update bodies (inspect
+	// reads it back, like a real daemon).
+	HostConfig map[string]any
 }
 
 func newFakeDocker(t *testing.T) *fakeDocker {
@@ -98,7 +104,8 @@ func (f *fakeDocker) handle(w http.ResponseWriter, r *http.Request) {
 		f.seq++
 		id := fmt.Sprintf("fakecontainer%04d", f.seq)
 		img, _ := body["Image"].(string)
-		f.containers[id] = &fakeContainer{ID: id, Name: r.URL.Query().Get("name"), Image: img, State: "created"}
+		hc, _ := body["HostConfig"].(map[string]any)
+		f.containers[id] = &fakeContainer{ID: id, Name: r.URL.Query().Get("name"), Image: img, State: "created", HostConfig: hc}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(201)
 		_ = json.NewEncoder(w).Encode(map[string]string{"Id": id})
@@ -124,6 +131,32 @@ func (f *fakeDocker) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch {
+		case r.Method == "GET" && len(parts) == 2 && parts[1] == "json":
+			hc := map[string]any{}
+			for k, v := range c.HostConfig {
+				hc[k] = v
+			}
+			if f.TamperMemoryOnInspect {
+				if m, ok := hc["Memory"].(float64); ok {
+					hc["Memory"] = m * 2
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": c.ID, "HostConfig": hc})
+		case r.Method == "POST" && len(parts) == 2 && parts[1] == "update":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				dockerErr(w, 400, "bad body")
+				return
+			}
+			if c.HostConfig == nil {
+				c.HostConfig = map[string]any{}
+			}
+			for k, v := range body {
+				c.HostConfig[k] = v
+			}
+			w.WriteHeader(200)
+			_ = json.NewEncoder(w).Encode(map[string]any{})
 		case r.Method == "POST" && len(parts) == 2 && parts[1] == "start":
 			c.State = "running"
 			w.WriteHeader(204)

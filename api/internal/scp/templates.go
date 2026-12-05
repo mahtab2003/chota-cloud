@@ -1,6 +1,9 @@
 package scp
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // ---------- game/app template catalogue (Phase 3) ----------
 // Templates are DATA, not code paths: each entry names a container
@@ -22,6 +25,27 @@ type Template struct {
 	DefaultCPU     int               `json:"default_cpu_percent"`
 	DefaultRAMMB   int               `json:"default_ram_mb"`
 	DefaultDiskMB  int               `json:"default_disk_mb"`
+	// Category groups the template in the Altare-style create
+	// wizard (games | languages | databases). Derived from the id
+	// by gameTemplateCategory when a catalogue row does not set it.
+	Category string `json:"category,omitempty"`
+}
+
+// gameTemplateCategory derives the wizard category for a game/app
+// template from its id: Minecraft templates are games, language
+// runtimes are languages, database images are databases; anything
+// else is a generic app (languages & apps rail).
+func gameTemplateCategory(id string) string {
+	switch {
+	case strings.HasPrefix(id, "minecraft"):
+		return "games"
+	case strings.Contains(id, "postgres"), strings.Contains(id, "mysql"),
+		strings.Contains(id, "mariadb"), strings.Contains(id, "mongo"),
+		strings.Contains(id, "redis"):
+		return "databases"
+	default:
+		return "languages"
+	}
 }
 
 var templateCatalogue = []Template{
@@ -67,6 +91,11 @@ var templateCatalogue = []Template{
 func Templates() []Template {
 	out := make([]Template, len(templateCatalogue))
 	copy(out, templateCatalogue)
+	for i := range out {
+		if out[i].Category == "" {
+			out[i].Category = gameTemplateCategory(out[i].ID)
+		}
+	}
 	return out
 }
 

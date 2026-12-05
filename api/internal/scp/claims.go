@@ -36,12 +36,12 @@ const (
 	DefaultLevel2Duration       = 24 * time.Hour      // Plan v2 §8 level 2
 	DefaultInviteRetention      = 7 * 24 * time.Hour  // Plan v2 §10 RECOMMENDED hold
 
-	LinkRewardTokens  = 1 // Plan v2 §10 RECOMMENDED: 1 Token per verified completion
-	DailyClaimTokens  = 1 // Plan v2 §10 RECOMMENDED
+	LinkRewardTokens  = 1   // Plan v2 §10 RECOMMENDED: 1 Token per verified completion
+	DailyClaimTokens  = 1   // Plan v2 §10 RECOMMENDED
 	StreakBonusEvery  = 7   // every 7th consecutive day…
-	StreakBonusTokens = 5 // …pays +5 Tokens (Plan v2 §10 RECOMMENDED)
+	StreakBonusTokens = 5   // …pays +5 Tokens (Plan v2 §10 RECOMMENDED)
 	BoostTokens       = 500 // DECIDED (owner): 500 Tokens per Discord server boost
-	InviteCredits     = 25 // Plan v2 §10 RECOMMENDED: 25 Credits per retained invite
+	InviteCredits     = 25  // Plan v2 §10 RECOMMENDED: 25 Credits per retained invite
 )
 
 // BoostReversalWindow: a boost removed within 14 days of payment is

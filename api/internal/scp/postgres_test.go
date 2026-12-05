@@ -138,6 +138,7 @@ func TestPostgresMigrateEmitsSerialDDL(t *testing.T) {
 	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN billing_state`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN next_charge_at`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN past_due_since`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE nodes ADD COLUMN location`).WillReturnResult(sqlmock.NewResult(0, 0))
 	if err := s.migrate(); err != nil {
 		t.Fatalf("postgres migrate: %v", err)
 	}

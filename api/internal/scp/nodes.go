@@ -85,7 +85,7 @@ func scanNode(r scanner) (*Node, error) {
 	var ca, hb string
 	if err := r.Scan(&n.ID, &n.Name, &n.Driver, &n.Endpoint, &n.PVENode, &n.apiToken, &n.secretHash,
 		&n.CapacityCPU, &n.CapacityRAMMB, &n.CapacityDiskMB,
-		&n.UsedCPU, &n.UsedRAMMB, &n.UsedDiskMB, &n.RunningCount, &hb, &ca); err != nil {
+		&n.UsedCPU, &n.UsedRAMMB, &n.UsedDiskMB, &n.RunningCount, &n.Location, &hb, &ca); err != nil {
 		return nil, err
 	}
 	n.CreatedAt = parseT(ca)
@@ -98,7 +98,7 @@ func scanNode(r scanner) (*Node, error) {
 
 const nodeCols = `id, name, driver, endpoint, pve_node, api_token, secret_hash,
 	capacity_cpu, capacity_ram_mb, capacity_disk_mb,
-	used_cpu, used_ram_mb, used_disk_mb, running_count, last_heartbeat_at, created_at`
+	used_cpu, used_ram_mb, used_disk_mb, running_count, location, last_heartbeat_at, created_at`
 
 func (s *Service) nodeByID(id string) (*Node, error) {
 	n, err := scanNode(s.store.queryRow(`SELECT `+nodeCols+` FROM nodes WHERE id=?`, id))

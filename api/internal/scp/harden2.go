@@ -207,6 +207,7 @@ func (s *Service) gameTemplates() []Template {
 		var t Template
 		var ports, env string
 		if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.Image, &ports, &env, &t.MinCPUPercent, &t.MinRAMMB, &t.MinDiskMB, &t.DefaultCPU, &t.DefaultRAMMB, &t.DefaultDiskMB); err == nil {
+			t.Category = gameTemplateCategory(t.ID)
 			_ = json.Unmarshal([]byte(ports), &t.ContainerPorts)
 			_ = json.Unmarshal([]byte(env), &t.Env)
 			if t.ContainerPorts == nil {
@@ -244,6 +245,7 @@ func (s *Service) vmTemplates() []VMTemplate {
 	for rows.Next() {
 		var t VMTemplate
 		if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.OSType, &t.TemplateVMID, &t.DiskMB, &t.MinCPUPercent, &t.MinRAMMB, &t.MinDiskMB, &t.DefaultCPU, &t.DefaultRAMMB, &t.DefaultDiskMB); err == nil {
+			t.Category = "machines"
 			out = append(out, t)
 		}
 	}
@@ -543,6 +545,10 @@ func (s *Service) ResizeWorkload(a *Account, id string, req ResizeRequest) (*Wor
 	}
 	if cpu <= 0 || cpu > 1000 || ram <= 0 || ram > 65536 || disk <= 0 || disk > 102400 {
 		return nil, fmt.Errorf("%w: size out of allowed range", ErrValidation)
+	}
+	// Altare Part B: strict caps bind resizes exactly like creates.
+	if err := s.validateStrictCaps(w.Kind, cpu, ram, disk); err != nil {
+		return nil, err
 	}
 	if req.Name != nil && (len(*req.Name) < 1 || len(*req.Name) > 64) {
 		return nil, fmt.Errorf("%w: name must be 1-64 chars", ErrValidation)

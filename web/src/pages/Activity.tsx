@@ -23,7 +23,7 @@ export default function ActivityPage() {
   const rows = pager.pageItems
   return (
     <>
-      <PageHeader title="Activity" sub="Your account's audit log — every action the platform recorded for you." />
+      <PageHeader title="Activity" sub="Everything recorded on your account." />
       <div className="card">
         {rows.length === 0 ? (
           <EmptyState icon={Activity} title="No activity yet" text="Actions you take — creates, claims, purchases, tickets — will be recorded here." />

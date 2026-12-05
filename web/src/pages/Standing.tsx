@@ -24,7 +24,7 @@ export default function StandingPage() {
     <>
       <PageHeader
         title="Account standing"
-        sub="Your enforcement record, in full — nothing here is hidden from you: this is the same record the admins see."
+        sub="Your enforcement record — the same one admins see."
       />
       <div className="card">
         <h3 className="card-title">

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
 import { Clock3, Coins, CreditCard, Gem } from 'lucide-react'
-import { api, formatRuntime, type ConvertInfo, type LedgerEntry, type MembershipStatus, type MoneyConfig, type PaymentInfo } from '../api'
+import { api, formatRuntime, type ConvertInfo, type LedgerEntry, type MoneyConfig, type PaymentInfo } from '../api'
 import { useApp } from '../app/AppContext'
 import { useToast } from '../app/Toasts'
 import { LoadingState, PageHeader, Stat, eur, fmtDateTime } from '../app/ui'
 import { PaginationControls, usePagination, useServerPagination } from '../app/pagination'
+import { Sparkline, balanceSeries } from '../components/charts'
 
 const newConvertKey = () => `web-convert-${Date.now()}-${Math.random().toString(36).slice(2)}`
 
@@ -17,7 +17,6 @@ export default function WalletPage() {
   const { runtime, refresh } = useApp()
   const { toast } = useToast()
   const [balances, setBalances] = useState<Record<string, number> | null>(null)
-  const [membership, setMembership] = useState<MembershipStatus | null>(null)
   const [topTokens, setTopTokens] = useState(1)
   const [money, setMoney] = useState<MoneyConfig | null>(null)
   const [payments, setPayments] = useState<PaymentInfo[]>([])
@@ -42,7 +41,6 @@ export default function WalletPage() {
     api.convertInfo().then(setConv).catch(() => {})
   }, [])
   useEffect(() => {
-    api.membership().then(setMembership).catch(() => {})
     api.money().then(setMoney).catch(() => {})
     loadPayments()
     loadConv()
@@ -117,10 +115,7 @@ export default function WalletPage() {
 
   return (
     <>
-      <PageHeader
-        title="Wallet"
-        sub="Three separate, non-convertible balances: Credits buy permanent resources, Tokens buy memberships and Runtime, Funds (EUR) pay for dedicated workloads and snapshots."
-      />
+      <PageHeader title="Wallet" sub="Credits, Tokens and Funds — three separate balances." />
       <div className="stat-grid">
         <Stat icon={Gem} label="Credits" value={data.balances.credits ?? 0} sub="permanent resources" />
         <Stat icon={Coins} label="Tokens" value={data.balances.tokens ?? 0} sub="runtime & membership" />
@@ -133,15 +128,29 @@ export default function WalletPage() {
         />
       </div>
 
+      {(() => {
+        const series = balanceSeries(ledgerPager.pageItems, 'tokens', data.balances.tokens ?? 0)
+        if (series.length < 2) return null
+        return (
+          <div className="card" data-testid="wallet-trend">
+            <div className="card-head">
+              <div className="ch-main">
+                <h3>Token balance</h3>
+                <p className="sub">Across your recent ledger history — now {data.balances.tokens ?? 0} tokens.</p>
+              </div>
+            </div>
+            <Sparkline points={series} label={`Token balance trend, currently ${data.balances.tokens ?? 0} tokens`} />
+          </div>
+        )
+      })()}
+
       <div className="card" data-testid="funds-topup">
         <div className="card-head">
           <div className="ch-main">
-            <h3>Funds top-up — real money for paid workloads</h3>
+            <h3>Top up Funds</h3>
             <p className="sub">
-              Funds pay for paid dedicated workloads and VPS snapshots, billed monthly. Top-ups are the plan's
-              EUR 1 / 5 / 10 packs via the payment provider ({money?.provider ?? '…'}). Funds are credited only when
-              the provider's signed confirmation arrives — exactly once per payment, however often the provider
-              retries. {money?.warning}
+              For dedicated workloads and snapshots, via {money?.provider ?? 'the payment provider'}. Credited once
+              the provider confirms. {money?.warning}
             </p>
           </div>
         </div>
@@ -193,39 +202,14 @@ export default function WalletPage() {
         )}
       </div>
 
-      {membership && (
-        <div className="card" data-testid="wallet-membership">
-          <div className="card-head">
-            <div className="ch-main">
-              <h3>Membership — {membership.tier}</h3>
-              <p className="sub">
-                {membership.tier === 'free'
-                  ? 'Free tier. Plus costs 15 tokens / 30 days, Premium 30 tokens / 30 days — bought with tokens on the Membership page.'
-                  : `${Math.max(0, Math.ceil(membership.days_left))} day(s) left (renews ${membership.ends_at ? new Date(membership.ends_at).toLocaleDateString() : ''}), paid via ${membership.source}, auto-renew ${membership.auto_renew ? 'on' : 'off'}. At expiry the pool shrinks to the lower tier and oversized workloads are cut to fit.`}
-              </p>
-            </div>
-          </div>
-          <div className="row-actions">
-            <Link to="/membership" className="btn">
-              Open Membership
-            </Link>
-            <Link to="/claims" className="btn">
-              Earn tokens
-            </Link>
-          </div>
-        </div>
-      )}
-
       {runtime && (
         <div className="card" data-testid="runtime-card">
           <div className="card-head">
             <div className="ch-main">
               <h3>Runtime — {formatRuntime(runtime.balance_seconds)} left</h3>
               <p className="sub">
-                Containers and VMs burn 1 hour of Runtime per hour they exist ({runtime.vps_workloads} burning now,{' '}
-                {formatRuntime(runtime.burn_seconds_per_hour)}/hour). Game workloads don't burn Runtime — they use the
-                idle policy instead. At zero, VPS workloads stop; top up within the 3-day grace to restore them
-                as-left, after that they are deleted. Your tier ({runtime.tier}): 1 token ={' '}
+                Containers and VMs burn Runtime as they run ({runtime.vps_workloads} burning now). At zero they
+                stop — top up within the grace period to restore them. Your tier: 1 token ={' '}
                 {formatRuntime(runtime.seconds_per_token)}.
                 {runtime.in_grace && (
                   <>
@@ -267,10 +251,9 @@ export default function WalletPage() {
             <div className="ch-main">
               <h3>Convert Tokens to Credits</h3>
               <p className="sub">
-                The platform converts Tokens into Credits at <b>{conv.ratio}:1</b> ({conv.ratio} tokens buy 1
-                credit), in whole multiples of {conv.ratio} only. You hold {conv.tokens_balance} tokens, so at most{' '}
-                {conv.max_convertible_tokens} tokens can convert ({Math.floor(conv.max_convertible_tokens / conv.ratio)}{' '}
-                credits). Conversion is one-way.
+                At <b>{conv.ratio}:1</b>, in multiples of {conv.ratio}. You can convert up to{' '}
+                {conv.max_convertible_tokens} tokens ({Math.floor(conv.max_convertible_tokens / conv.ratio)} credits).
+                One-way.
               </p>
             </div>
           </div>
@@ -311,14 +294,11 @@ export default function WalletPage() {
         <div className="card-head">
           <div className="ch-main">
             <h3>Ledger</h3>
-            <p className="sub">Append-only — every credit and debit, in order.</p>
+            <p className="sub">Every credit and debit, newest first.</p>
           </div>
         </div>
         {ledgerPager.total === 0 ? (
-          <p className="sub">
-            No entries yet. Credits and Tokens are earned via Discord and sponsored links in the Claim Centre; admins
-            can grant in dev.
-          </p>
+          <p className="sub">No entries yet — earn Credits and Tokens in the Claim Centre.</p>
         ) : (
           <>
             <div className="table-wrap table-plain">

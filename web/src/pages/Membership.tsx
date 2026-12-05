@@ -43,7 +43,7 @@ export default function MembershipPage() {
     <>
       <PageHeader
         title="Membership"
-        sub="Memberships are bought with Tokens and last 30 days. Buying again stacks 30 more days. Cash purchase runs through a payment provider — currently a FAKE one, labelled wherever it appears."
+        sub="Bought with Tokens, 30 days at a time — buying again stacks."
       />
       <div className="card" data-testid="membership-current">
         <div className="card-head">

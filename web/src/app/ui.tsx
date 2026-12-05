@@ -93,7 +93,7 @@ export function EmptyState({
 export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
     <div className="empty" role="alert">
-      <span className="empty-icon" style={{ color: '#ff9d97' }}>
+      <span className="empty-icon" style={{ color: 'var(--danger-text)' }}>
         <AlertTriangle size={24} aria-hidden="true" />
       </span>
       <h3>Something went wrong</h3>

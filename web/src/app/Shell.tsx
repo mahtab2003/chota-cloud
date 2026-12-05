@@ -5,6 +5,7 @@ import {
   ShieldAlert, ShieldCheck, SlidersHorizontal, Star, Store, Ticket, Wallet, X, type LucideIcon,
 } from 'lucide-react'
 import { useApp } from './AppContext'
+import ThemeToggle from './ThemeToggle'
 import PoolMeters from '../components/PoolMeters'
 
 interface NavEntry {
@@ -297,6 +298,7 @@ export default function Shell({ children }: { children?: ReactNode }) {
           {navList(adminNav, onNavigate)}
         </>
       )}
+      {onNavigate && <ThemeToggle labelled />}
       <div className="sidebar-spacer" />
       {pool && <PoolMeters pool={pool} balances={balances} runtime={runtime} />}
       <div className="footer-links">
@@ -367,6 +369,7 @@ export default function Shell({ children }: { children?: ReactNode }) {
           <span className="crumb">{titleFor(location.pathname)}</span>
           <CmdSearch pages={account.role === 'admin' ? [...mainNav, ...adminNav] : mainNav} />
           <div className="spacer" />
+          <ThemeToggle />
           <span className="user-chip">
             <span className="avatar" aria-hidden="true">{account.username.slice(0, 2)}</span>
             <span className="who">

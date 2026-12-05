@@ -47,10 +47,7 @@ export default function ClaimsPage() {
 
   return (
     <>
-      <PageHeader
-        title="Claim Centre"
-        sub="Earn Tokens and Credits: a daily claim, sponsored links, Discord boosts and invites. There are no surveys on this platform — ever."
-      />
+      <PageHeader title="Claim Centre" sub="Earn Tokens and Credits — no surveys, ever." />
       <div className="grid-2">
         <div className="card" data-testid="claim-daily">
           <div className="card-head">
@@ -60,9 +57,8 @@ export default function ClaimsPage() {
                 Daily claim — 1 token a day
               </h3>
               <p className="sub">
-                {st.daily_claimed_today
-                  ? `Claimed for today. Current streak: ${st.daily_streak} day(s) — every 7th day pays a +5 token streak bonus.`
-                  : `Not claimed yet today. Streak: ${st.daily_streak} day(s) — every 7th consecutive day pays a +5 token bonus.`}
+                {st.daily_claimed_today ? 'Claimed for today. ' : 'Not claimed yet today. '}Streak:{' '}
+                {st.daily_streak} day(s) — every 7th day pays +5.
               </p>
             </div>
           </div>
@@ -100,11 +96,9 @@ export default function ClaimsPage() {
                 Sponsored links
               </h3>
               <p className="sub">
-                {st.links_today} of {st.links_cap} completed today ({st.links_cap - st.links_today} left). Links are
-                minted on the spot when you generate one — a fresh single-use link per offer, never pre-generated.
-                The token pays once, after a real visit — replayed, expired or forged tokens pay nothing and count
-                as fraud signals on your standing record. (Providers are FAKE dev providers until the owner
-                connects a real link network. No surveys — ever.)
+                {st.links_today} of {st.links_cap} completed today. Each link is minted fresh when you generate
+                one and pays once, after a real visit. (Dev providers — no real link network connected yet.) No
+                surveys — ever.
               </p>
             </div>
           </div>
@@ -180,12 +174,11 @@ export default function ClaimsPage() {
               </h3>
               <p className="sub">
                 {st.discord_linked
-                  ? `Discord linked (${account.discord_username}) — the +1 GB RAM bonus is in your pool.`
-                  : 'Discord is not linked — link it on the Dashboard for +1 GB RAM.'}{' '}
-                Boosting the Discord server pays <b>{st.boost_tokens} tokens</b> per boost, registered by the Discord
-                bot (signed bot endpoint — there is no button here because only the bot can see a boost). If a boost
-                ends within 14 days, the 500 tokens are reversed.
-                {st.boosts_active > 0 ? ` ${st.boosts_active} boost reward(s) currently active on this account.` : ''}
+                  ? `Linked (${account.discord_username}) — the +1 GB RAM bonus is in your pool.`
+                  : 'Not linked — link it on the Dashboard for +1 GB RAM.'}{' '}
+                Boosting the server pays <b>{st.boost_tokens} tokens</b>, registered by the Discord bot; a boost
+                that ends within 14 days is reversed.
+                {st.boosts_active > 0 ? ` ${st.boosts_active} boost(s) active.` : ''}
               </p>
             </div>
           </div>
@@ -198,11 +191,7 @@ export default function ClaimsPage() {
                 <UserPlus size={17} className="icon-inline" aria-hidden="true" />
                 Invites — 25 credits per friend who stays
               </h3>
-              <p className="sub">
-                Invite a registered user by username. The 25 credits pay out after they have been here 7 days (the
-                hold stops invite farming); if the invite turns out to be an alt or a merged account, the payout is
-                reversed.
-              </p>
+              <p className="sub">Invite by username — 25 credits pay out after a 7-day hold.</p>
             </div>
           </div>
           <div className="row-actions">
@@ -247,7 +236,6 @@ export default function ClaimsPage() {
         <div className="card-head">
           <div className="ch-main">
             <h3>Recent claims</h3>
-            <p className="sub">Every claim and reversal on this account.</p>
           </div>
         </div>
         {claimsPager.total === 0 ? (

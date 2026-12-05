@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { ArrowDown, ArrowUp, Boxes, CirclePause, Hourglass, Plus, Search } from 'lucide-react'
-import { api, engineLabel, formatRuntime, type Workload } from '../../api'
+import { api, formatRuntime, type Workload } from '../../api'
 import { useApp } from '../../app/AppContext'
 import { useToast } from '../../app/Toasts'
 import { EmptyState, PageHeader, SkeletonRows, StateBadge, eur, fmtDate } from '../../app/ui'
@@ -72,7 +72,6 @@ export function WorkloadNotices({ w }: { w: Workload }) {
 export default function WorkloadListPage() {
   const { workloads, pool, refresh } = useApp()
   const { toast } = useToast()
-  const navigate = useNavigate()
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState<string>('all')
   const [stateFilter, setStateFilter] = useState('')
@@ -151,7 +150,6 @@ export default function WorkloadListPage() {
     <div data-testid="workloads-page" style={{ display: 'contents' }}>
       <PageHeader
         title="Workloads"
-        sub="Game servers, containers and VMs — all drawing from the one pool in the sidebar."
         actions={
           <Link to="/workloads/new" className="btn btn-primary">
             <Plus size={16} aria-hidden="true" /> New workload
@@ -165,7 +163,7 @@ export default function WorkloadListPage() {
         <EmptyState
           icon={Boxes}
           title="No workloads yet"
-          text="Create your first game server, container or VM. It is checked against your pool before anything is provisioned."
+          text="Create your first game server, container or VM."
           action={
             <Link to="/workloads/new" className="btn btn-primary">
               <Plus size={16} aria-hidden="true" /> Create workload
@@ -239,7 +237,6 @@ export default function WorkloadListPage() {
                       Name {sortMark('name')}
                     </th>
                     <th>Kind</th>
-                    <th>Engine</th>
                     <th className="sortable" onClick={() => toggleSort('size')}>
                       Size {sortMark('size')}
                     </th>
@@ -266,9 +263,6 @@ export default function WorkloadListPage() {
                         <WorkloadNotices w={w} />
                       </td>
                       <td data-label="Kind">{w.kind === 'game' ? 'Game / app' : w.kind === 'container' ? 'Container' : 'VM'}</td>
-                      <td data-label="Engine">
-                        <span className="badge">{engineLabel(w)}</span>
-                      </td>
                       <td data-label="Size">
                         {w.cpu_percent}% CPU · {w.ram_mb} MB RAM · {w.disk_mb} MB disk
                         {w.kind === 'vm' && !w.paid ? ' (reserves 2×)' : ''}
@@ -322,20 +316,6 @@ export default function WorkloadListPage() {
             </div>
           )}
           <PaginationControls {...pager} />
-          <p className="sub">
-            {pager.total} of {workloads.length} workload(s). Open a workload for backups, snapshots, logs and
-            full details. Need another?{' '}
-            <a
-              href="/workloads/new"
-              onClick={(e) => {
-                e.preventDefault()
-                navigate('/workloads/new')
-              }}
-            >
-              Create one
-            </a>
-            .
-          </p>
         </>
       )}
       <Link to="/workloads/new" className="fab" aria-label="Create a new workload">

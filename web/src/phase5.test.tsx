@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { formatRuntime, type RuntimeStatus, type Workload } from './api'
 import PoolMeters from './components/PoolMeters'
@@ -140,6 +140,9 @@ describe('WorkloadDetailPage Phase 5 sections', () => {
   it('says plainly that container backups are a paid add-on', async () => {
     const ct = { ...base, id: 'wc', name: 'ct-one', kind: 'container', state: 'running' } as Workload
     renderDetail(ct)
+    // Design3: sections live behind detail-page tabs now — open the
+    // Snapshots tab; the assertions themselves are unchanged.
+    fireEvent.click(screen.getByRole('tab', { name: 'Snapshots' }))
     expect(await screen.findByText(/Backups are not included for containers\/VMs on the free tier — snapshots are a paid add-on/)).toBeTruthy()
     expect(screen.queryByTestId('backups-section')).toBeNull()
   })
@@ -150,6 +153,8 @@ describe('WorkloadDetailPage Phase 5 sections', () => {
     ])
     const g = { ...base, id: 'wg', name: 'mc', kind: 'game', state: 'running' } as Workload
     renderDetail(g)
+    // Design3: open the Backups tab first (see above).
+    fireEvent.click(screen.getByRole('tab', { name: 'Backups' }))
     expect(await screen.findByText(/1 \/ 5 slots used/)).toBeTruthy()
     expect(screen.getByText('before-upgrade')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Restore' })).toBeTruthy()

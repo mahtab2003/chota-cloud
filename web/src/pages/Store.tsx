@@ -62,7 +62,7 @@ export default function StorePage() {
     <>
       <PageHeader
         title="Resource Store"
-        sub="Permanent pool upgrades, bought with Credits and kept forever. Each repeat purchase of the same item costs +10% more (rounded up), and every item has a purchase cap."
+        sub="Permanent pool upgrades, bought with Credits. Repeats cost +10% more; each item has a cap."
       />
       <div className="card">
         <h3 className="card-title">

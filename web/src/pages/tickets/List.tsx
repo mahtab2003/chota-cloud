@@ -36,7 +36,7 @@ export default function TicketListPage() {
     <div data-testid="tickets-page">
       <PageHeader
         title="Support tickets"
-        sub="No email notifications — replies show up here and in the Tickets unread badge. Attachments are not supported."
+        sub="Replies appear here — there are no email notifications."
         actions={
           <Link to="/tickets/new" className="btn btn-primary">
             <Plus size={16} aria-hidden="true" /> New ticket

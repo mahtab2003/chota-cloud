@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router-dom'
 import { Ban, Play, RotateCw, Square, Trash2 } from 'lucide-react'
 import { api, engineLabel } from '../../api'
 import { useApp } from '../../app/AppContext'
@@ -8,12 +8,14 @@ import { ErrorState, LoadingState, PageHeader, StateBadge, fmtDateTime } from '.
 import { BackupsSection, LogsSection, SnapshotsSection } from './sections'
 import { WorkloadNotices } from './List'
 
-/** Workload detail / modify (redesign): its own page — overview,
- * lifecycle actions (start / stop / restart / delete, cancel
- * renewal for paid), ports & template provenance, then backups
- * (game) or snapshots (container/VM) and the log tail where the
- * driver supports it. There is no GET /workloads/:id endpoint; the
- * record comes from the same list read model the shell maintains. */
+/** Workload detail / modify: lifecycle actions in the header, then
+ * tabbed sections (Design3 declutter) — Overview (provenance, size,
+ * ports), Edit (rename/resize), Backups or Snapshots, and Logs —
+ * one panel at a time instead of every card stacked. There is no
+ * GET /workloads/:id endpoint; the record comes from the same list
+ * read model the shell maintains. */
+type DetailTab = 'overview' | 'edit' | 'data' | 'logs'
+
 export default function WorkloadDetailPage() {
   const { id } = useParams<{ id: string }>()
   const { workloads, pool, refresh } = useApp()
@@ -21,6 +23,7 @@ export default function WorkloadDetailPage() {
   const navigate = useNavigate()
   const [busy, setBusy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [tab, setTab] = useState<DetailTab>('overview')
 
   const [editName, setEditName] = useState<string | null>(null)
   const [editCpu, setEditCpu] = useState(0)
@@ -161,10 +164,32 @@ export default function WorkloadDetailPage() {
         </div>
       )}
 
+      <div className="tabs" role="tablist" aria-label="Workload sections">
+        {(
+          [
+            ['overview', 'Overview'],
+            ['edit', 'Edit'],
+            ['data', w.kind === 'game' ? 'Backups' : 'Snapshots'],
+            ['logs', 'Logs'],
+          ] as [DetailTab, string][]
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            className="btn"
+            aria-selected={tab === key}
+            onClick={() => setTab(key)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'overview' && (
       <div className="card">
         <div className="section">
-          <h4 className="section-title">Overview</h4>
-          <div className="dl" style={{ marginTop: 10 }}>
+          <div className="dl">
             <div className="di">
               <div className="dk">Size</div>
               <div className="dv">
@@ -224,14 +249,15 @@ export default function WorkloadDetailPage() {
           </div>
         </div>
       </div>
+      )}
 
+      {tab === 'edit' && (
       <div className="card">
         <div className="section">
           <h4 className="section-title">Edit</h4>
           <p className="sub">
-            Rename or resize this workload (PUT /api/workloads/{w.id}). Only changed fields are sent. The API
-            re-checks the new size against your pool — an over-allocation comes back as an error here, and a
-            running workload may need to be stopped first; the driver says so plainly when it does.
+            Rename or resize. The new size is checked against your pool; a running workload may need to be
+            stopped first.
           </p>
           <form
             onSubmit={async (e) => {
@@ -316,18 +342,19 @@ export default function WorkloadDetailPage() {
           </form>
         </div>
       </div>
+      )}
 
-      <div className="card">
-        {w.kind === 'game' ? <BackupsSection workload={w} /> : <SnapshotsSection workload={w} />}
-      </div>
+      {tab === 'data' && (
+        <div className="card">
+          {w.kind === 'game' ? <BackupsSection workload={w} /> : <SnapshotsSection workload={w} />}
+        </div>
+      )}
 
-      <div className="card">
-        <LogsSection workload={w} />
-      </div>
-
-      <p className="sub">
-        <Link to="/workloads">Back to all workloads</Link>
-      </p>
+      {tab === 'logs' && (
+        <div className="card">
+          <LogsSection workload={w} />
+        </div>
+      )}
     </>
   )
 }

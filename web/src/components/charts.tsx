@@ -1,6 +1,10 @@
 /** Hand-rolled SVG data visualisation in the design system (no chart
  * library): donut, horizontal bars, sparkline. Every component reads
- * real API data at its call site — nothing here invents numbers. */
+ * real API data at its call site — nothing here invents numbers.
+ * Colours are chosen to read on BOTH glass themes (Design3): mid-tone
+ * hues with enough saturation for the light theme and enough
+ * lightness for the dark one; tracks and text ride theme tokens. */
+import type { LedgerEntry } from '../api'
 
 export const STATE_COLORS: Record<string, string> = {
   running: '#3fb96f',
@@ -13,15 +17,28 @@ export const STATE_COLORS: Record<string, string> = {
   queued: '#6d8dff',
   open: '#6d8dff',
   awaiting_staff: '#6d8dff',
-  created: '#a1a1aa',
+  created: '#8e8e97',
   hibernated: '#a78bfa',
   resolved: '#a78bfa',
   suspended: '#e5534b',
   past_due: '#e5534b',
   offline: '#e5534b',
   failed: '#e5534b',
-  closed: '#71717a',
-  cancelled: '#71717a',
+  closed: '#83838d',
+  cancelled: '#83838d',
+}
+
+/** Cumulative balance series for one currency from ledger entries
+ * (entries arrive newest-first; the series walks oldest to newest,
+ * anchored so the last point equals the current balance). */
+export function balanceSeries(entries: LedgerEntry[], currency: string, current: number): number[] {
+  const rows = entries
+    .filter((e) => e.currency === currency)
+    .slice()
+    .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+  if (rows.length === 0) return []
+  let bal = current - rows.reduce((a, e) => a + e.amount, 0)
+  return rows.map((e) => (bal += e.amount))
 }
 
 export function stateColor(state: string): string {
@@ -62,7 +79,7 @@ export function Donut({
       aria-label={`${centerLabel}: ${centerValue}`}
       style={{ flex: '0 0 auto' }}
     >
-      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--surface-3)" strokeWidth={thickness} />
+      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--track)" strokeWidth={thickness} />
       {total > 0 &&
         segments
           .filter((s) => s.value > 0)
@@ -174,7 +191,7 @@ export function Sparkline({
     <svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={label}>
       <path d={area} fill="var(--accent)" opacity={0.12} />
       <path d={line} fill="none" stroke="var(--accent)" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
-      <circle cx={lx} cy={ly} r={3.2} fill="var(--accent-strong)" stroke="var(--surface)" strokeWidth={1.4} />
+      <circle cx={lx} cy={ly} r={3.2} fill="var(--accent-strong)" stroke="var(--glass-2)" strokeWidth={1.4} />
     </svg>
   )
 }

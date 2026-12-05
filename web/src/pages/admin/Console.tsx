@@ -81,7 +81,7 @@ export default function AdminConsolePage() {
     <div data-testid="admin-page">
       <PageHeader
         title="Admin console"
-        sub="Platform overview and account operations. Every action here posts to the audit log with your admin id as the actor."
+        sub="Platform overview and account operations."
       />
       <div className="stat-grid">
         <Stat

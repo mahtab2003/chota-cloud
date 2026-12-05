@@ -85,6 +85,14 @@ func TestPostgresMigrateEmitsSerialDDL(t *testing.T) {
 	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS tickets`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`BIGSERIAL PRIMARY KEY`).WillReturnResult(sqlmock.NewResult(0, 0)) // ticket_messages
 	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS ticket_reads`).WillReturnResult(sqlmock.NewResult(0, 0))
+	// Hardening CREATEs, same pattern.
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS config_entries`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS roles`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS link_providers`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS store_items`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS tpl_game`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS tpl_vm`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS claim_links`).WillReturnResult(sqlmock.NewResult(0, 0))
 	// Phase 2 ALTERs fail on a fresh Postgres ("already exists" path is
 	// for sqlite wording; pg returns a duplicate-column error that the
 	// migrator also tolerates) — simulate success here.
@@ -118,6 +126,12 @@ func TestPostgresMigrateEmitsSerialDDL(t *testing.T) {
 	mock.ExpectExec(`ALTER TABLE accounts ADD COLUMN review_state`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`ALTER TABLE accounts ADD COLUMN alt_signal`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`ALTER TABLE suspensions ADD COLUMN level`).WillReturnResult(sqlmock.NewResult(0, 0))
+	// Hardening ALTERs, same pattern.
+	mock.ExpectExec(`ALTER TABLE accounts ADD COLUMN reg_ip`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE accounts ADD COLUMN last_ip`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE accounts ADD COLUMN fingerprint`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE accounts ADD COLUMN deleted_at`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ALTER TABLE tickets ADD COLUMN priority`).WillReturnResult(sqlmock.NewResult(0, 0))
 	// Phase 7 ALTERs, same pattern.
 	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN paid`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN price_cents`).WillReturnResult(sqlmock.NewResult(0, 0))

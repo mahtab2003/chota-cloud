@@ -110,10 +110,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/tickets/{id}", s.auth(s.handleTicketGet))
 	s.mux.HandleFunc("POST /api/tickets/{id}/reply", s.auth(s.handleTicketReply))
 	s.mux.HandleFunc("POST /api/tickets/{id}/status", s.auth(s.handleTicketStatus))
-	s.mux.HandleFunc("GET /api/admin/tickets", s.admin(s.handleAdminTicketList))
+	s.mux.HandleFunc("GET /api/admin/tickets", s.staffTickets(s.handleAdminTicketList))
 	s.mux.HandleFunc("GET /api/admin/overview", s.admin(s.handleAdminOverview))
 	s.mux.HandleFunc("GET /api/admin/audit", s.admin(s.handleAdminAudit))
 	s.mux.HandleFunc("POST /api/admin/accounts/{id}/lift", s.admin(s.handleAdminLift))
+	s.hardenRoutes()
 }
 
 type handlerFunc func(w http.ResponseWriter, r *http.Request, a *Account)
@@ -131,8 +132,26 @@ func (s *Server) auth(next handlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) admin(next handlerFunc) http.HandlerFunc {
+	return s.capAdmin(CapAdminPanel, next)
+}
+
+// capAdmin gates a route on one capability of the account's role
+// (hardening: roles are entries, capabilities are the enforcement).
+func (s *Server) capAdmin(cap string, next handlerFunc) http.HandlerFunc {
 	return s.auth(func(w http.ResponseWriter, r *http.Request, a *Account) {
-		if a.Role != "admin" {
+		if !s.svc.HasCap(a, cap) {
+			writeErr(w, ErrForbidden)
+			return
+		}
+		next(w, r, a)
+	})
+}
+
+// staffTickets gates the staff ticket queue on the moderation
+// capability (admins and moderators), not the full admin panel.
+func (s *Server) staffTickets(next handlerFunc) http.HandlerFunc {
+	return s.auth(func(w http.ResponseWriter, r *http.Request, a *Account) {
+		if !s.svc.HasCap(a, CapTicketsModerate) {
 			writeErr(w, ErrForbidden)
 			return
 		}
@@ -189,6 +208,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.svc.SetAccountSignal(a.ID, clientIP(r), fingerprintOf(r), true)
 	tok, _, err := s.svc.Login(b.Username, b.Password)
 	if err != nil {
 		writeErr(w, err)
@@ -207,6 +227,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.svc.SetAccountSignal(a.ID, clientIP(r), fingerprintOf(r), false)
 	writeJSON(w, 200, map[string]any{"token": tok, "account": a})
 }
 
@@ -301,12 +322,12 @@ func (s *Server) handleWorkloadCreate(w http.ResponseWriter, r *http.Request, a 
 
 // handleTemplates serves the game/app template catalogue (Phase 3).
 func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request, a *Account) {
-	writeJSON(w, 200, map[string]any{"templates": Templates()})
+	writeJSON(w, 200, map[string]any{"templates": s.svc.gameTemplates()})
 }
 
 // handleVMTemplates serves the VM (KVM) template catalogue (Phase 4).
 func (s *Server) handleVMTemplates(w http.ResponseWriter, r *http.Request, a *Account) {
-	writeJSON(w, 200, map[string]any{"vm_templates": VMTemplates()})
+	writeJSON(w, 200, map[string]any{"vm_templates": s.svc.vmTemplates()})
 }
 
 // handleWorkloadLogs returns a plain-text log tail for agent/mock
@@ -352,6 +373,11 @@ func (s *Server) handleWorkloadList(w http.ResponseWriter, r *http.Request, a *A
 	if list == nil {
 		list = []Workload{}
 	}
+	if paged(r) {
+		win, total, pp := pageOf(r, list)
+		writeJSON(w, 200, map[string]any{"workloads": win, "total": total, "page": pp.Page, "page_size": pp.PageSize})
+		return
+	}
 	writeJSON(w, 200, map[string]any{"workloads": list})
 }
 
@@ -396,13 +422,22 @@ func (s *Server) handleWallet(w http.ResponseWriter, r *http.Request, a *Account
 		writeErr(w, err)
 		return
 	}
-	entries, err := s.svc.LedgerEntries(a.ID, 50)
+	limit := 50
+	if paged(r) {
+		limit = 10000
+	}
+	entries, err := s.svc.LedgerEntries(a.ID, limit)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	if entries == nil {
 		entries = []LedgerEntry{}
+	}
+	if paged(r) {
+		win, total, pp := pageOf(r, entries)
+		writeJSON(w, 200, map[string]any{"balances": bals, "entries": win, "total": total, "page": pp.Page, "page_size": pp.PageSize})
+		return
 	}
 	writeJSON(w, 200, map[string]any{"balances": bals, "entries": entries})
 }
@@ -447,13 +482,22 @@ func (s *Server) handleStanding(w http.ResponseWriter, r *http.Request, a *Accou
 }
 
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, a *Account) {
-	entries, err := s.svc.AuditFor(a.ID, 100)
+	limit := 100
+	if paged(r) {
+		limit = 10000
+	}
+	entries, err := s.svc.AuditFor(a.ID, limit)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	if entries == nil {
 		entries = []AuditEntry{}
+	}
+	if paged(r) {
+		win, total, pp := pageOf(r, entries)
+		writeJSON(w, 200, map[string]any{"audit": win, "total": total, "page": pp.Page, "page_size": pp.PageSize})
+		return
 	}
 	writeJSON(w, 200, map[string]any{"audit": entries})
 }
@@ -513,6 +557,11 @@ func (s *Server) handleAdminListNodes(w http.ResponseWriter, r *http.Request, a 
 	}
 	if nodes == nil {
 		nodes = []Node{}
+	}
+	if paged(r) {
+		win, total, pp := pageOf(r, nodes)
+		writeJSON(w, 200, map[string]any{"nodes": win, "total": total, "page": pp.Page, "page_size": pp.PageSize})
+		return
 	}
 	writeJSON(w, 200, map[string]any{"nodes": nodes})
 }
@@ -739,6 +788,11 @@ func (s *Server) handleStore(w http.ResponseWriter, r *http.Request, a *Account)
 		writeErr(w, err)
 		return
 	}
+	if paged(r) {
+		win, total, pp := pageOf(r, history)
+		writeJSON(w, 200, map[string]any{"items": items, "history": win, "pool": pool, "total": total, "page": pp.Page, "page_size": pp.PageSize})
+		return
+	}
 	writeJSON(w, 200, map[string]any{"items": items, "history": history, "pool": pool})
 }
 
@@ -762,6 +816,11 @@ func (s *Server) handleClaims(w http.ResponseWriter, r *http.Request, a *Account
 	st, err := s.svc.ClaimCentre(a.ID)
 	if err != nil {
 		writeErr(w, err)
+		return
+	}
+	if paged(r) {
+		win, total, pp := pageOf(r, st.Claims)
+		writeJSON(w, 200, map[string]any{"state": st, "claims": win, "total": total, "page": pp.Page, "page_size": pp.PageSize})
 		return
 	}
 	writeJSON(w, 200, st)
@@ -1098,6 +1157,11 @@ func (s *Server) handleTicketList(w http.ResponseWriter, r *http.Request, a *Acc
 		tickets = []Ticket{}
 	}
 	unread, _ := s.svc.UnreadTicketCount(a)
+	if paged(r) {
+		win, total, pp := pageOf(r, tickets)
+		writeJSON(w, 200, map[string]any{"tickets": win, "unread_total": unread, "total": total, "page": pp.Page, "page_size": pp.PageSize})
+		return
+	}
 	writeJSON(w, 200, map[string]any{"tickets": tickets, "unread_total": unread})
 }
 
@@ -1161,6 +1225,11 @@ func (s *Server) handleAdminTicketList(w http.ResponseWriter, r *http.Request, a
 	if tickets == nil {
 		tickets = []Ticket{}
 	}
+	if paged(r) {
+		win, total, pp := pageOf(r, tickets)
+		writeJSON(w, 200, map[string]any{"tickets": win, "total": total, "page": pp.Page, "page_size": pp.PageSize})
+		return
+	}
 	writeJSON(w, 200, map[string]any{"tickets": tickets})
 }
 
@@ -1168,6 +1237,11 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request, a *
 	stats, accounts, err := s.svc.AdminOverview()
 	if err != nil {
 		writeErr(w, err)
+		return
+	}
+	if paged(r) {
+		win, total, pp := pageOf(r, accounts)
+		writeJSON(w, 200, map[string]any{"stats": stats, "accounts": win, "total": total, "page": pp.Page, "page_size": pp.PageSize})
 		return
 	}
 	writeJSON(w, 200, map[string]any{"stats": stats, "accounts": accounts})
@@ -1202,6 +1276,9 @@ func (s *Server) handleAdminAudit(w http.ResponseWriter, r *http.Request, a *Acc
 			f.Limit = n
 		}
 	}
+	if paged(r) && f.Limit == 0 {
+		f.Limit = 10000
+	}
 	entries, err := s.svc.AdminAudit(f)
 	if err != nil {
 		writeErr(w, err)
@@ -1209,6 +1286,11 @@ func (s *Server) handleAdminAudit(w http.ResponseWriter, r *http.Request, a *Acc
 	}
 	if entries == nil {
 		entries = []AuditEntry{}
+	}
+	if paged(r) {
+		win, total, pp := pageOf(r, entries)
+		writeJSON(w, 200, map[string]any{"audit": win, "total": total, "page": pp.Page, "page_size": pp.PageSize})
+		return
 	}
 	writeJSON(w, 200, map[string]any{"audit": entries})
 }

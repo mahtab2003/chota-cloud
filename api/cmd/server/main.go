@@ -59,7 +59,7 @@ func main() {
 	mux.Handle("/api/", srv)
 	mux.Handle("/healthz", srv)
 	if dir := os.Getenv("SCP_WEB_DIR"); dir != "" {
-		mux.Handle("/", http.FileServer(http.Dir(dir)))
+		mux.Handle("/", scp.SPAHandler(dir))
 	} else {
 		mux.Handle("/", srv)
 	}

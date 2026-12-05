@@ -84,6 +84,9 @@ type Service struct {
 	// a future admin console can tune it; the plan publishes no
 	// snapshot price (RECOMMENDED default in config.go).
 	SnapshotPriceCents int64
+	// Hardening phase: entry-based config + role capability cache
+	// (see harden.go). Seeded lazily from the pre-hardening defaults.
+	hs *hardenState
 	// writeMu serialises pool + ledger mutations (the plan's per-account
 	// lock; a single platform-wide lock is the conservative Phase 1 form).
 	writeMu sync.Mutex
@@ -94,7 +97,7 @@ type Service struct {
 }
 
 func NewService(store *Store, prov Provisioner, clock Clock) *Service {
-	return &Service{
+	svc := &Service{
 		store: store, prov: prov, clock: clock, SuspensionDuration: time.Hour,
 		provFactory:  func(n *Node) (Provisioner, error) { return NewProxmoxFromNode(n) },
 		agentFactory: func(n *Node) (Provisioner, error) { return NewAgentFromNode(n) },
@@ -120,6 +123,10 @@ func NewService(store *Store, prov Provisioner, clock Clock) *Service {
 		// Phase 7 defaults from Plan v2 (see config.go).
 		SnapshotPriceCents: DefaultSnapshotPriceCents,
 	}
+	// Hardening: seed config entries / roles / providers / catalogues
+	// from the defaults above and apply any stored admin edits live.
+	svc.ensureHarden()
+	return svc
 }
 
 // driverForNode returns the (cached) per-node driver for a registry
@@ -246,7 +253,7 @@ func (s *Service) CreateAccount(username, password, role string) (*Account, erro
 	a := &Account{ID: newID(), Username: username, Role: role, Tier: "free", CreatedAt: s.clock.Now(), passwordHash: hash}
 	_, err = s.store.exec(
 		`INSERT INTO accounts(id, username, password_hash, role, discord_username, tier, runtime_seconds, runtime_updated_at, created_at) VALUES(?,?,?,?,?,?,?,?,?)`,
-		a.ID, a.Username, hash, a.Role, "", "free", RuntimeInitialSeconds, fmtT(a.CreatedAt), fmtT(a.CreatedAt))
+		a.ID, a.Username, hash, a.Role, "", "free", s.cfgI("runtime.initial_seconds", RuntimeInitialSeconds), fmtT(a.CreatedAt), fmtT(a.CreatedAt))
 	if err != nil {
 		if isUniqueViolation(err) {
 			return nil, ErrDuplicateUsername
@@ -316,6 +323,9 @@ func scanAccount(r scanner) (*Account, error) {
 // Transport choice (documented in README): Authorization: Bearer <token>.
 func (s *Service) Login(username, password string) (string, *Account, error) {
 	a, err := s.accountByUsername(username)
+	if err == nil && s.accountDeleted(a.ID) {
+		return "", nil, ErrInvalidCredentials
+	}
 	if err == nil && a.ReviewState == "terminated" {
 		return "", nil, fmt.Errorf("%w: account terminated", ErrForbidden)
 	}
@@ -355,6 +365,9 @@ func (s *Service) Authenticate(rawToken string) (*Account, error) {
 	}
 	a, err := s.AccountByID(accountID)
 	if err != nil {
+		return nil, ErrUnauthorized
+	}
+	if s.accountDeleted(a.ID) {
 		return nil, ErrUnauthorized
 	}
 	// Phase 6: a terminated account (ladder level 4) cannot use the
@@ -437,15 +450,15 @@ type Pool struct {
 }
 
 func (s *Service) PoolFor(a *Account) (*Pool, error) {
-	p := &Pool{TotalCPU: StarterCPUPercent, TotalRAMMB: StarterRAMMB, TotalDiskMB: StarterDiskMB}
+	p := &Pool{TotalCPU: int(s.cfgI("pool.starter_cpu", StarterCPUPercent)), TotalRAMMB: int(s.cfgI("pool.starter_ram_mb", StarterRAMMB)), TotalDiskMB: int(s.cfgI("pool.starter_disk_mb", StarterDiskMB))}
 	if a.DiscordLinked {
-		p.DiscordRAM = DiscordBonusRAMMB
-		p.TotalRAMMB += DiscordBonusRAMMB
+		p.DiscordRAM = int(s.cfgI("pool.discord_bonus_ram_mb", DiscordBonusRAMMB))
+		p.TotalRAMMB += p.DiscordRAM
 	}
 	// Phase 6: membership tier bonus (RECOMMENDED figures — Plan v2
 	// names a membership ending as a pool-shrink cause but sets no
 	// tier pool numbers; see economy.go TierPoolBonus).
-	p.TierCPU, p.TierRAMMB, p.TierDiskMB = TierPoolBonus(a.Tier)
+	p.TierCPU, p.TierRAMMB, p.TierDiskMB = s.tierBonus(a.Tier)
 	p.TotalCPU += p.TierCPU
 	p.TotalRAMMB += p.TierRAMMB
 	p.TotalDiskMB += p.TierDiskMB
@@ -715,7 +728,7 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 	if o.TemplateID != "" {
 		switch kind {
 		case "game":
-			t, ok := TemplateByID(o.TemplateID)
+			t, ok := s.gameTemplateByID(o.TemplateID)
 			if !ok {
 				return nil, fmt.Errorf("%w: unknown template %q", ErrValidation, o.TemplateID)
 			}
@@ -736,7 +749,7 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 				env[k] = v
 			}
 		case "vm":
-			t, ok := VMTemplateByID(o.TemplateID)
+			t, ok := s.vmTemplateByID(o.TemplateID)
 			if !ok {
 				return nil, fmt.Errorf("%w: unknown VM template %q", ErrValidation, o.TemplateID)
 			}
@@ -844,7 +857,7 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 	// function also enforces the 100 GB included-storage ceiling.
 	var paidPrice int64
 	if o.Paid {
-		p, err := PaidMonthlyPriceCents(cpu, ram, disk)
+		p, err := s.paidPrice(cpu, ram, disk)
 		if err != nil {
 			return nil, err
 		}

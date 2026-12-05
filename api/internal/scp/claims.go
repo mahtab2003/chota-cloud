@@ -36,12 +36,12 @@ const (
 	DefaultLevel2Duration       = 24 * time.Hour      // Plan v2 §8 level 2
 	DefaultInviteRetention      = 7 * 24 * time.Hour  // Plan v2 §10 RECOMMENDED hold
 
-	LinkRewardTokens  = 1   // Plan v2 §10 RECOMMENDED: 1 Token per verified completion
-	DailyClaimTokens  = 1   // Plan v2 §10 RECOMMENDED
+	LinkRewardTokens  = 1 // Plan v2 §10 RECOMMENDED: 1 Token per verified completion
+	DailyClaimTokens  = 1 // Plan v2 §10 RECOMMENDED
 	StreakBonusEvery  = 7   // every 7th consecutive day…
-	StreakBonusTokens = 5   // …pays +5 Tokens (Plan v2 §10 RECOMMENDED)
+	StreakBonusTokens = 5 // …pays +5 Tokens (Plan v2 §10 RECOMMENDED)
 	BoostTokens       = 500 // DECIDED (owner): 500 Tokens per Discord server boost
-	InviteCredits     = 25  // Plan v2 §10 RECOMMENDED: 25 Credits per retained invite
+	InviteCredits     = 25 // Plan v2 §10 RECOMMENDED: 25 Credits per retained invite
 )
 
 // BoostReversalWindow: a boost removed within 14 days of payment is
@@ -191,12 +191,12 @@ func (s *Service) ClaimDaily(a *Account) (*DailyClaimResult, bool, error) {
 		return &DailyClaimResult{Amount: existing.Amount, Streak: streak, ClaimID: id}, true, nil
 	}
 	now := s.clock.Now()
-	if _, _, err := s.ledgerPostLocked(a.ID, a.ID, "tokens", DailyClaimTokens,
+	if _, _, err := s.ledgerPostLocked(a.ID, a.ID, "tokens", s.cfgI("rewards.daily_tokens", DailyClaimTokens),
 		"daily claim", "claim-daily-"+a.ID+"-"+day); err != nil {
 		return nil, false, err
 	}
 	c := &Claim{ID: id, AccountID: a.ID, Type: "daily", ProviderRef: day, State: "paid",
-		Amount: DailyClaimTokens, Currency: "tokens", CreatedAt: now, PaidAt: &now}
+		Amount: s.cfgI("rewards.daily_tokens", DailyClaimTokens), Currency: "tokens", CreatedAt: now, PaidAt: &now}
 	if err := s.insertClaim(c); err != nil {
 		return nil, false, err
 	}
@@ -204,19 +204,19 @@ func (s *Service) ClaimDaily(a *Account) (*DailyClaimResult, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	res := &DailyClaimResult{Amount: DailyClaimTokens, Streak: streak, ClaimID: id}
-	if streak > 0 && streak%StreakBonusEvery == 0 {
-		if _, _, err := s.ledgerPostLocked(a.ID, a.ID, "tokens", StreakBonusTokens,
+	res := &DailyClaimResult{Amount: s.cfgI("rewards.daily_tokens", DailyClaimTokens), Streak: streak, ClaimID: id}
+	if streak > 0 && streak%int(s.cfgI("rewards.streak_every", StreakBonusEvery)) == 0 {
+		if _, _, err := s.ledgerPostLocked(a.ID, a.ID, "tokens", s.cfgI("rewards.streak_bonus_tokens", StreakBonusTokens),
 			fmt.Sprintf("daily claim streak bonus (%d days)", streak), "claim-streak-"+a.ID+"-"+day); err != nil {
 			return nil, false, err
 		}
 		bc := &Claim{ID: claimRowID("streak", a.ID, day), AccountID: a.ID, Type: "streak", ProviderRef: day,
-			State: "paid", Amount: StreakBonusTokens, Currency: "tokens",
+			State: "paid", Amount: s.cfgI("rewards.streak_bonus_tokens", StreakBonusTokens), Currency: "tokens",
 			Detail: fmt.Sprintf("%d-day streak bonus", streak), CreatedAt: now, PaidAt: &now}
 		if err := s.insertClaim(bc); err != nil {
 			return nil, false, err
 		}
-		res.Bonus = StreakBonusTokens
+		res.Bonus = s.cfgI("rewards.streak_bonus_tokens", StreakBonusTokens)
 	}
 	s.audit(a.ID, a.ID, "claim.daily", fmt.Sprintf("+%d token(s), streak %d", res.Amount+res.Bonus, streak))
 	return res, false, nil
@@ -261,7 +261,7 @@ func (s *Service) StartLinkClaim(a *Account) (*LinkClaimStart, error) {
 	s.audit(a.ID, a.ID, "claim.link_started", "sponsored link claim token issued (FAKE provider)")
 	return &LinkClaimStart{
 		Token: raw, URL: "/api/claims/link/complete?token=" + raw,
-		ExpiresAt: exp, Reward: LinkRewardTokens, Provider: "fake-link-network (no real provider)",
+		ExpiresAt: exp, Reward: s.cfgI("rewards.link_tokens", LinkRewardTokens), Provider: "fake-link-network (no real provider)",
 	}, nil
 }
 
@@ -319,17 +319,17 @@ func (s *Service) CompleteLinkClaim(rawToken string) (*Claim, error) {
 	if _, err := s.store.exec(`UPDATE claim_tokens SET used_at=? WHERE token_hash=?`, fmtT(now), hash); err != nil {
 		return nil, err
 	}
-	if _, _, err := s.ledgerPostLocked(accountID, "fake-link-network", "tokens", LinkRewardTokens,
+	if _, _, err := s.ledgerPostLocked(accountID, "fake-link-network", "tokens", s.cfgI("rewards.link_tokens", LinkRewardTokens),
 		"sponsored link completion", "claim-link-"+hash[:24]); err != nil {
 		return nil, err
 	}
 	c := &Claim{ID: claimRowID("link", accountID, hash), AccountID: accountID, Type: "link",
-		ProviderRef: hash[:16], State: "paid", Amount: LinkRewardTokens, Currency: "tokens",
+		ProviderRef: hash[:16], State: "paid", Amount: s.cfgI("rewards.link_tokens", LinkRewardTokens), Currency: "tokens",
 		Detail: "verified server-side (FAKE link network)", CreatedAt: now, PaidAt: &now}
 	if err := s.insertClaim(c); err != nil {
 		return nil, err
 	}
-	s.audit(accountID, "fake-link-network", "claim.link_paid", fmt.Sprintf("+%d token(s); %d/%d today", LinkRewardTokens, done+1, s.LinkDailyCap))
+	s.audit(accountID, "fake-link-network", "claim.link_paid", fmt.Sprintf("+%d token(s); %d/%d today", s.cfgI("rewards.link_tokens", LinkRewardTokens), done+1, s.LinkDailyCap))
 	return c, nil
 }
 
@@ -394,18 +394,18 @@ func (s *Service) RegisterBoost(ev BoostEvent, signature string) (*Claim, bool, 
 		return nil, false, fmt.Errorf("%w: this boost was already claimed and reversed", ErrAlreadyClaimed)
 	}
 	now := s.clock.Now()
-	if _, _, err := s.ledgerPostLocked(a.ID, "discord-bot", "tokens", BoostTokens,
+	if _, _, err := s.ledgerPostLocked(a.ID, "discord-bot", "tokens", s.cfgI("rewards.boost_tokens", BoostTokens),
 		"discord server boost", "claim-boost-"+ev.BoostID); err != nil {
 		return nil, false, err
 	}
 	c := &Claim{ID: claimRowID("boost", a.ID, ev.BoostID), AccountID: a.ID, Type: "boost",
-		ProviderRef: ev.BoostID, State: "paid", Amount: BoostTokens, Currency: "tokens",
+		ProviderRef: ev.BoostID, State: "paid", Amount: s.cfgI("rewards.boost_tokens", BoostTokens), Currency: "tokens",
 		Detail:    "boost by " + ev.DiscordUsername + " (signed bot payload; Discord integration is FAKE in dev)",
 		CreatedAt: now, PaidAt: &now}
 	if err := s.insertClaim(c); err != nil {
 		return nil, false, err
 	}
-	s.audit(a.ID, "discord-bot", "claim.boost_paid", fmt.Sprintf("+%d tokens for boost %s", BoostTokens, ev.BoostID))
+	s.audit(a.ID, "discord-bot", "claim.boost_paid", fmt.Sprintf("+%d tokens for boost %s", s.cfgI("rewards.boost_tokens", BoostTokens), ev.BoostID))
 	return c, false, nil
 }
 
@@ -427,8 +427,8 @@ func (s *Service) EndBoost(ev BoostEvent, signature string) (*Claim, bool, error
 		return c, false, nil
 	}
 	now := s.clock.Now()
-	if c.PaidAt != nil && now.Sub(*c.PaidAt) < BoostReversalWindow {
-		if _, _, err := s.ledgerPostLockedOpts(c.AccountID, "discord-bot", "tokens", -BoostTokens,
+	if c.PaidAt != nil && now.Sub(*c.PaidAt) < time.Duration(s.cfgI("boost.reversal_days", 14))*24*time.Hour {
+		if _, _, err := s.ledgerPostLockedOpts(c.AccountID, "discord-bot", "tokens", -s.cfgI("rewards.boost_tokens", BoostTokens),
 			"discord boost reversed (ended within 14 days)", "claim-boost-reversal-"+ev.BoostID, true); err != nil {
 			return nil, false, err
 		}
@@ -438,7 +438,7 @@ func (s *Service) EndBoost(ev BoostEvent, signature string) (*Claim, bool, error
 		_, _ = s.store.exec(
 			`INSERT INTO standing_entries(account_id, kind, reason, created_at) VALUES(?,?,?,?)`,
 			c.AccountID, "note", "boost payment reversed: boost ended within 14 days", fmtT(now))
-		s.audit(c.AccountID, "discord-bot", "claim.boost_reversed", fmt.Sprintf("-%d tokens for boost %s", BoostTokens, ev.BoostID))
+		s.audit(c.AccountID, "discord-bot", "claim.boost_reversed", fmt.Sprintf("-%d tokens for boost %s", s.cfgI("rewards.boost_tokens", BoostTokens), ev.BoostID))
 		c.State = "reversed"
 		c.ReversedAt = &now
 		return c, true, nil
@@ -485,7 +485,7 @@ func (s *Service) CreateInvite(a *Account, invitedUsername string) (*Invite, err
 		inv.ID, inv.InviterID, inv.InvitedID, inv.State, fmtT(inv.CreatedAt)); err != nil {
 		return nil, err
 	}
-	s.audit(a.ID, a.ID, "invite.created", "invited "+invitedUsername+" (pays "+fmt.Sprint(InviteCredits)+" credits after the retention hold)")
+	s.audit(a.ID, a.ID, "invite.created", "invited "+invitedUsername+" (pays "+fmt.Sprint(s.cfgI("rewards.invite_credits", InviteCredits))+" credits after the retention hold)")
 	return inv, nil
 }
 
@@ -551,7 +551,7 @@ func (s *Service) SettleInvites() (int, error) {
 		if invited.ReviewState == "terminated" {
 			continue // alt/terminated accounts never retain
 		}
-		if _, _, err := s.ledgerPostLocked(p.inviter, "system", "credits", InviteCredits,
+		if _, _, err := s.ledgerPostLocked(p.inviter, "system", "credits", s.cfgI("rewards.invite_credits", InviteCredits),
 			"invite retained", "claim-invite-"+p.id); err != nil {
 			return paid, err
 		}
@@ -559,12 +559,12 @@ func (s *Service) SettleInvites() (int, error) {
 			return paid, err
 		}
 		c := &Claim{ID: claimRowID("invite", p.inviter, p.id), AccountID: p.inviter, Type: "invite",
-			ProviderRef: p.id, State: "paid", Amount: InviteCredits, Currency: "credits",
+			ProviderRef: p.id, State: "paid", Amount: s.cfgI("rewards.invite_credits", InviteCredits), Currency: "credits",
 			Detail: "invite passed the retention hold", CreatedAt: now, PaidAt: &now}
 		if err := s.insertClaim(c); err != nil {
 			return paid, err
 		}
-		s.audit(p.inviter, "system", "claim.invite_paid", fmt.Sprintf("+%d credits (invite %s retained)", InviteCredits, p.id))
+		s.audit(p.inviter, "system", "claim.invite_paid", fmt.Sprintf("+%d credits (invite %s retained)", s.cfgI("rewards.invite_credits", InviteCredits), p.id))
 		paid++
 	}
 	return paid, nil
@@ -582,7 +582,7 @@ func (s *Service) ReverseInvite(actorID, inviteID string) error {
 	if state != "paid" {
 		return fmt.Errorf("%w: only a paid invite can be reversed", ErrValidation)
 	}
-	if _, _, err := s.ledgerPostLockedOpts(inviter, actorID, "credits", -InviteCredits,
+	if _, _, err := s.ledgerPostLockedOpts(inviter, actorID, "credits", -s.cfgI("rewards.invite_credits", InviteCredits),
 		"invite reversed (alt/merge take-back)", "claim-invite-reversal-"+inviteID, true); err != nil {
 		return err
 	}
@@ -591,7 +591,7 @@ func (s *Service) ReverseInvite(actorID, inviteID string) error {
 	}
 	_, _ = s.store.exec(`UPDATE claims SET state='reversed', reversed_at=? WHERE provider_ref=? AND type='invite'`,
 		fmtT(s.clock.Now()), inviteID)
-	s.audit(inviter, actorID, "claim.invite_reversed", fmt.Sprintf("-%d credits (invite %s)", InviteCredits, inviteID))
+	s.audit(inviter, actorID, "claim.invite_reversed", fmt.Sprintf("-%d credits (invite %s)", s.cfgI("rewards.invite_credits", InviteCredits), inviteID))
 	return nil
 }
 
@@ -635,8 +635,8 @@ func (s *Service) ClaimCentre(accountID string) (*ClaimCentreState, error) {
 	}
 	st := &ClaimCentreState{
 		DiscordLinked: a.DiscordLinked, DailyClaimed: claimedToday, DailyStreak: streak,
-		LinksToday: links, LinksCap: s.LinkDailyCap, LinkReward: LinkRewardTokens,
-		BoostTokens: BoostTokens, Claims: claims,
+		LinksToday: links, LinksCap: s.LinkDailyCap, LinkReward: s.cfgI("rewards.link_tokens", LinkRewardTokens),
+		BoostTokens: s.cfgI("rewards.boost_tokens", BoostTokens), Claims: claims,
 	}
 	for _, c := range claims {
 		if c.Type == "boost" && c.State == "paid" {

@@ -60,6 +60,28 @@ func PaidMonthlyPriceCents(cpuPercent, ramMB, diskMB int) (int64, error) {
 	return price, nil
 }
 
+// paidPrice is the config-backed twin of PaidMonthlyPriceCents used
+// by the live create path (hardening: rates are admin-editable).
+func (s *Service) paidPrice(cpuPercent, ramMB, diskMB int) (int64, error) {
+	if diskMB > int(s.cfgI("paid.storage_included_mb", PaidStorageIncludedMB)) {
+		return 0, fmt.Errorf("%w: paid workloads include %d MB of storage; %d MB requested",
+			ErrValidation, s.cfgI("paid.storage_included_mb", PaidStorageIncludedMB), diskMB)
+	}
+	threads := int64(math.Ceil(float64(cpuPercent) / 100))
+	if threads < 1 {
+		threads = 1
+	}
+	ramGB := int64(math.Ceil(float64(ramMB) / 1024))
+	if ramGB < 1 {
+		ramGB = 1
+	}
+	price := threads*s.cfgI("paid.cpu_cents_per_thread", PaidCPUCentsPerThread) + ramGB*s.cfgI("paid.ram_cents_per_gb", PaidRAMCentsPerGB)
+	if price < s.cfgI("paid.min_cents", PaidMinMonthlyCents) {
+		price = s.cfgI("paid.min_cents", PaidMinMonthlyCents)
+	}
+	return price, nil
+}
+
 // MoneyConfig is the read model the panel prices against: the pack
 // menu, the paid-builder rates and the snapshot price, all served
 // from the same constants the service charges with, plus the
@@ -88,15 +110,15 @@ func (s *Service) MoneyConfig() MoneyConfig {
 		Provider:              provider,
 		FakeProvider:          true, // no real provider exists yet (owner gate)
 		Warning:               "FAKE payment provider — no real money moves. The owner connects the real provider (Stripe) before launch.",
-		TopupPacksCents:       FundsTopupPacksEURCents,
-		PaidCPURateCents:      PaidCPUCentsPerThread,
-		PaidRAMRateCents:      PaidRAMCentsPerGB,
-		PaidMinCents:          PaidMinMonthlyCents,
-		PaidStorageIncludedMB: PaidStorageIncludedMB,
-		PaidPeriodDays:        PaidPeriodDays,
-		PaidPastDueGraceDays:  PaidPastDueGraceDays,
+		TopupPacksCents:       s.topupPacks(),
+		PaidCPURateCents:      s.cfgI("paid.cpu_cents_per_thread", PaidCPUCentsPerThread),
+		PaidRAMRateCents:      s.cfgI("paid.ram_cents_per_gb", PaidRAMCentsPerGB),
+		PaidMinCents:          s.cfgI("paid.min_cents", PaidMinMonthlyCents),
+		PaidStorageIncludedMB: int(s.cfgI("paid.storage_included_mb", PaidStorageIncludedMB)),
+		PaidPeriodDays:        int(s.cfgI("paid.period_days", PaidPeriodDays)),
+		PaidPastDueGraceDays:  int(s.cfgI("paid.grace_days", PaidPastDueGraceDays)),
 		SnapshotPriceCents:    s.SnapshotPriceCents,
-		SnapshotPeriodDays:    SnapshotPeriodDays,
+		SnapshotPeriodDays:    int(s.cfgI("snapshot.period_days", SnapshotPeriodDays)),
 	}
 }
 
@@ -163,7 +185,7 @@ func (s *Service) PaymentsFor(accountID string) ([]Payment, error) {
 // webhook can only ever complete a row that already exists.
 func (s *Service) StartFundsTopup(a *Account, amountCents int64) (*Payment, error) {
 	valid := false
-	for _, pack := range FundsTopupPacksEURCents {
+	for _, pack := range s.topupPacks() {
 		if amountCents == pack {
 			valid = true
 		}
@@ -503,17 +525,17 @@ func (s *Service) settlePaidWorkload(id string, now time.Time, res *PaidTickResu
 			_, _ = s.store.exec(
 				`INSERT INTO standing_entries(account_id, kind, reason, created_at) VALUES(?,?,?,?)`,
 				w.AccountID, "note",
-				fmt.Sprintf("paid workload %s could not renew (insufficient Funds) — stopped; deleted in %d days unless Funds are topped up", w.Name, PaidPastDueGraceDays),
+				fmt.Sprintf("paid workload %s could not renew (insufficient Funds) — stopped; deleted in %d days unless Funds are topped up", w.Name, int(s.cfgI("paid.grace_days", PaidPastDueGraceDays))),
 				fmtT(now))
 			s.audit(w.AccountID, "system", "paid.past_due",
-				fmt.Sprintf("%s %s: renewal of %d EUR cents failed (insufficient Funds) — stopped, %d-day delete clock started", w.Kind, w.Name, w.PriceCents, PaidPastDueGraceDays))
+				fmt.Sprintf("%s %s: renewal of %d EUR cents failed (insufficient Funds) — stopped, %d-day delete clock started", w.Kind, w.Name, w.PriceCents, int(s.cfgI("paid.grace_days", PaidPastDueGraceDays))))
 			res.PastDue++
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		next := w.NextChargeAt.Add(PaidPeriodDays * 24 * time.Hour)
+		next := w.NextChargeAt.Add(time.Duration(s.cfgI("paid.period_days", PaidPeriodDays)) * 24 * time.Hour)
 		if _, err := s.store.exec(`UPDATE workloads SET next_charge_at=?, updated_at=? WHERE id=?`,
 			fmtT(next), fmtT(now), w.ID); err != nil {
 			return err
@@ -522,7 +544,7 @@ func (s *Service) settlePaidWorkload(id string, now time.Time, res *PaidTickResu
 			fmt.Sprintf("%s %s renewed for %d EUR cents; next renewal %s", w.Kind, w.Name, w.PriceCents, fmtT(next)))
 		res.Renewed++
 	case "past_due":
-		if w.PastDueSince != nil && !now.Before(w.PastDueSince.Add(PaidPastDueGrace)) {
+		if w.PastDueSince != nil && !now.Before(w.PastDueSince.Add(time.Duration(s.cfgI("paid.grace_days", PaidPastDueGraceDays)) * 24 * time.Hour)) {
 			if err := s.deleteWorkloadFully(w); err != nil {
 				s.audit(w.AccountID, "system", "paid.delete_failed", w.Name+": "+err.Error())
 				return nil
@@ -530,10 +552,10 @@ func (s *Service) settlePaidWorkload(id string, now time.Time, res *PaidTickResu
 			_, _ = s.store.exec(
 				`INSERT INTO standing_entries(account_id, kind, reason, created_at) VALUES(?,?,?,?)`,
 				w.AccountID, "note",
-				fmt.Sprintf("paid workload %s deleted: Funds stayed insufficient for %d days after the failed renewal", w.Name, PaidPastDueGraceDays),
+				fmt.Sprintf("paid workload %s deleted: Funds stayed insufficient for %d days after the failed renewal", w.Name, int(s.cfgI("paid.grace_days", PaidPastDueGraceDays))),
 				fmtT(now))
 			s.audit(w.AccountID, "system", "paid.deleted_unpaid",
-				fmt.Sprintf("%s %s deleted after %s past due (Plan v2 §10: suspended, deleted 3 days later)", w.Kind, w.Name, PaidPastDueGrace))
+				fmt.Sprintf("%s %s deleted after %s past due (Plan v2 §10: suspended, deleted 3 days later)", w.Kind, w.Name, time.Duration(s.cfgI("paid.grace_days", PaidPastDueGraceDays))*24*time.Hour))
 			res.DeletedUnpaid++
 			return nil
 		}
@@ -552,7 +574,7 @@ func (s *Service) settlePaidWorkload(id string, now time.Time, res *PaidTickResu
 			}
 			return err
 		}
-		next := now.Add(PaidPeriodDays * 24 * time.Hour)
+		next := now.Add(time.Duration(s.cfgI("paid.period_days", PaidPeriodDays)) * 24 * time.Hour)
 		if _, err := s.store.exec(
 			`UPDATE workloads SET billing_state='active', past_due_since='', next_charge_at=?, updated_at=? WHERE id=?`,
 			fmtT(next), fmtT(now), w.ID); err != nil {
@@ -713,7 +735,7 @@ func (s *Service) CreateSnapshot(a *Account, workloadID, name, idemKey string) (
 		return nil, false, err
 	}
 	now := s.clock.Now()
-	next := now.Add(SnapshotPeriodDays * 24 * time.Hour)
+	next := now.Add(time.Duration(s.cfgI("snapshot.period_days", SnapshotPeriodDays)) * 24 * time.Hour)
 	sn := &Snapshot{ID: snapID, AccountID: a.ID, WorkloadID: w.ID, Name: name, ProviderRef: ref,
 		PriceCents: price, NextChargeAt: &next, CreatedAt: now}
 	if _, err := s.store.exec(
@@ -874,7 +896,7 @@ func (s *Service) settleSnapshot(id string, now time.Time, res *SnapshotTickResu
 	if err != nil {
 		return err
 	}
-	next := sn.NextChargeAt.Add(SnapshotPeriodDays * 24 * time.Hour)
+	next := sn.NextChargeAt.Add(time.Duration(s.cfgI("snapshot.period_days", SnapshotPeriodDays)) * 24 * time.Hour)
 	if _, err := s.store.exec(`UPDATE snapshots SET next_charge_at=? WHERE id=?`, fmtT(next), sn.ID); err != nil {
 		return err
 	}

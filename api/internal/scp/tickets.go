@@ -35,6 +35,7 @@ type Ticket struct {
 	Subject         string    `json:"subject"`
 	Category        string    `json:"category"`
 	Status          string    `json:"status"`
+	Priority        string    `json:"priority"`
 	StandingEntryID int64     `json:"standing_entry_id,omitempty"`
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
@@ -54,12 +55,12 @@ type TicketMessage struct {
 	CreatedAt      time.Time `json:"created_at"`
 }
 
-const ticketCols = `id, account_id, subject, category, status, standing_entry_id, created_at, updated_at`
+const ticketCols = `id, account_id, subject, category, status, standing_entry_id, created_at, updated_at, priority`
 
 func scanTicket(r scanner) (*Ticket, error) {
 	var t Ticket
 	var ca, ua string
-	if err := r.Scan(&t.ID, &t.AccountID, &t.Subject, &t.Category, &t.Status, &t.StandingEntryID, &ca, &ua); err != nil {
+	if err := r.Scan(&t.ID, &t.AccountID, &t.Subject, &t.Category, &t.Status, &t.StandingEntryID, &ca, &ua, &t.Priority); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, ErrNotFound
 		}
@@ -73,9 +74,9 @@ func (s *Service) ticketByID(id string) (*Ticket, error) {
 	return scanTicket(s.store.queryRow(`SELECT `+ticketCols+` FROM tickets WHERE id=?`, id))
 }
 
-// canSeeTicket: the owner, or any admin.
+// canSeeTicket: the owner, or staff holding the moderation capability.
 func canSeeTicket(a *Account, t *Ticket) bool {
-	return a.Role == "admin" || t.AccountID == a.ID
+	return a.Role == "admin" || a.Role == "moderator" || t.AccountID == a.ID
 }
 
 func (s *Service) addTicketMessage(t *Ticket, author *Account, body string) (*TicketMessage, error) {
@@ -161,8 +162,8 @@ func (s *Service) CreateTicket(a *Account, subject, category string, standingEnt
 	t := &Ticket{ID: newID(), AccountID: a.ID, Subject: subject, Category: category,
 		Status: "open", StandingEntryID: standingEntryID, CreatedAt: now, UpdatedAt: now}
 	if _, err := s.store.exec(
-		`INSERT INTO tickets(id, account_id, subject, category, status, standing_entry_id, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)`,
-		t.ID, t.AccountID, t.Subject, t.Category, t.Status, t.StandingEntryID, fmtT(now), fmtT(now)); err != nil {
+		`INSERT INTO tickets(id, account_id, subject, category, status, standing_entry_id, created_at, updated_at, priority) VALUES(?,?,?,?,?,?,?,?,?)`,
+		t.ID, t.AccountID, t.Subject, t.Category, t.Status, t.StandingEntryID, fmtT(now), fmtT(now), "normal"); err != nil {
 		return nil, err
 	}
 	if _, err := s.addTicketMessage(t, a, body); err != nil {

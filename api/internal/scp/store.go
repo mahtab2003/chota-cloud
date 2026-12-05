@@ -144,7 +144,7 @@ func (w *Workload) Cost() (cpu, ram, disk int) {
 	}
 	m := 1
 	if w.Kind == "vm" {
-		m = VMCostMultiplier
+		m = int(vmCostMult.Load())
 	}
 	return w.CPUPercent * m, w.RAMMB * m, w.DiskMB * m
 }
@@ -472,6 +472,50 @@ func (s *Store) migrate() error {
 			ticket_id TEXT NOT NULL, account_id TEXT NOT NULL,
 			last_read_id INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY(ticket_id, account_id))`,
+		// Hardening phase tables: entry-based configuration, roles,
+		// link providers, DB-backed catalogues, minted claim links.
+		`CREATE TABLE IF NOT EXISTS config_entries(
+			key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '',
+			updated_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE IF NOT EXISTS roles(
+			name TEXT PRIMARY KEY, description TEXT NOT NULL DEFAULT '',
+			caps TEXT NOT NULL DEFAULT '[]', builtin INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE IF NOT EXISTS link_providers(
+			id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'fake',
+			payout_tokens INTEGER NOT NULL DEFAULT 1, daily_cap INTEGER NOT NULL DEFAULT 0,
+			enabled INTEGER NOT NULL DEFAULT 1, secret TEXT NOT NULL DEFAULT '',
+			config TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE IF NOT EXISTS store_items(
+			id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
+			cpu_percent INTEGER NOT NULL DEFAULT 0, ram_mb INTEGER NOT NULL DEFAULT 0,
+			disk_mb INTEGER NOT NULL DEFAULT 0, base_price INTEGER NOT NULL DEFAULT 0,
+			cap_purchases INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1,
+			created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE IF NOT EXISTS tpl_game(
+			id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',
+			image TEXT NOT NULL DEFAULT '', container_ports TEXT NOT NULL DEFAULT '[]',
+			env TEXT NOT NULL DEFAULT '{}',
+			min_cpu INTEGER NOT NULL DEFAULT 0, min_ram_mb INTEGER NOT NULL DEFAULT 0,
+			min_disk_mb INTEGER NOT NULL DEFAULT 0, def_cpu INTEGER NOT NULL DEFAULT 0,
+			def_ram_mb INTEGER NOT NULL DEFAULT 0, def_disk_mb INTEGER NOT NULL DEFAULT 0,
+			enabled INTEGER NOT NULL DEFAULT 1,
+			created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE IF NOT EXISTS tpl_vm(
+			id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',
+			os_type TEXT NOT NULL DEFAULT '', template_vmid INTEGER NOT NULL DEFAULT 0,
+			disk_mb INTEGER NOT NULL DEFAULT 0,
+			min_cpu INTEGER NOT NULL DEFAULT 0, min_ram_mb INTEGER NOT NULL DEFAULT 0,
+			min_disk_mb INTEGER NOT NULL DEFAULT 0, def_cpu INTEGER NOT NULL DEFAULT 0,
+			def_ram_mb INTEGER NOT NULL DEFAULT 0, def_disk_mb INTEGER NOT NULL DEFAULT 0,
+			enabled INTEGER NOT NULL DEFAULT 1,
+			created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE IF NOT EXISTS claim_links(
+			id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, account_id TEXT NOT NULL,
+			provider_id TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'minted',
+			created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT NOT NULL DEFAULT '',
+			claim_id TEXT NOT NULL DEFAULT '')`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
@@ -513,6 +557,13 @@ func (s *Store) migrate() error {
 		`ALTER TABLE accounts ADD COLUMN review_state TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE accounts ADD COLUMN alt_signal TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE suspensions ADD COLUMN level INTEGER NOT NULL DEFAULT 1`,
+		// Hardening column additions (alt-signals, ticket priority,
+		// account soft-delete).
+		`ALTER TABLE accounts ADD COLUMN reg_ip TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE accounts ADD COLUMN last_ip TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE accounts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE accounts ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tickets ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'`,
 		// Phase 7 column additions (paid dedicated workloads).
 		`ALTER TABLE workloads ADD COLUMN paid INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE workloads ADD COLUMN price_cents INTEGER NOT NULL DEFAULT 0`,

@@ -98,7 +98,7 @@ func (s *Service) membershipStatusLocked(a *Account) *MembershipStatus {
 	st := &MembershipStatus{
 		Tier: a.Tier, Source: a.MembershipSource, StartsAt: a.MembershipStartsAt,
 		EndsAt: a.MembershipEndsAt, AutoRenew: a.MembershipAutoRenew,
-		PricePlus: PlusPriceTokens, PricePrem: PremiumPriceTokens,
+		PricePlus: s.cfgI("membership.plus_price_tokens", PlusPriceTokens), PricePrem: s.cfgI("membership.premium_price_tokens", PremiumPriceTokens),
 		ReviewHold: a.ReviewState,
 	}
 	if a.MembershipEndsAt != nil {
@@ -126,7 +126,7 @@ func (s *Service) MembershipStatus(accountID string) (*MembershipStatus, error) 
 // and the tier change happen under the same write lock; replaying the
 // idempotency key returns the current status WITHOUT stacking twice.
 func (s *Service) BuyMembership(a *Account, tier string, autoRenew bool, idemKey string) (*MembershipStatus, bool, error) {
-	price, ok := membershipPriceTokens(tier)
+	price, ok := s.priceTokens(tier)
 	if !ok {
 		return nil, false, fmt.Errorf("%w: tier must be plus|premium", ErrValidation)
 	}
@@ -151,10 +151,10 @@ func (s *Service) BuyMembership(a *Account, tier string, autoRenew bool, idemKey
 	}
 	now := s.clock.Now()
 	starts := now
-	ends := now.Add(MembershipDays * 24 * time.Hour)
+	ends := now.Add(time.Duration(s.cfgI("membership.days", MembershipDays)) * 24 * time.Hour)
 	if cur.Tier == tier && cur.MembershipEndsAt != nil && cur.MembershipEndsAt.After(now) {
 		// Re-buying the active tier stacks time (Plan v2 §14).
-		ends = cur.MembershipEndsAt.Add(MembershipDays * 24 * time.Hour)
+		ends = cur.MembershipEndsAt.Add(time.Duration(s.cfgI("membership.days", MembershipDays)) * 24 * time.Hour)
 		starts = *cur.MembershipStartsAt
 	}
 	src := "tokens"
@@ -223,7 +223,7 @@ func (s *Service) settleMembershipLocked(accountID string) error {
 			key := fmt.Sprintf("membership-renew-%s-%s", accountID, fmtT(*a.MembershipEndsAt))
 			if _, _, err := s.ledgerPostLocked(accountID, "system", "tokens", -price,
 				"membership "+a.Tier+" auto-renew (30 days)", key); err == nil {
-				ends := a.MembershipEndsAt.Add(MembershipDays * 24 * time.Hour)
+				ends := a.MembershipEndsAt.Add(time.Duration(s.cfgI("membership.days", MembershipDays)) * 24 * time.Hour)
 				if _, err := s.store.exec(`UPDATE accounts SET membership_ends_at=? WHERE id=?`,
 					fmtT(ends), accountID); err != nil {
 					return err
@@ -487,7 +487,7 @@ func (s *Service) storePurchasesSum(accountID string) (cpu, ramMB, diskMB int, e
 		return 0, 0, 0, err
 	}
 	for _, p := range ps {
-		if it, ok := storeItemByID(p.ItemID); ok {
+		if it, ok := s.storeItemDB(p.ItemID); ok {
 			cpu += it.CPUPercent
 			ramMB += it.RAMMB
 			diskMB += it.DiskMB
@@ -507,11 +507,11 @@ func (s *Service) StoreState(accountID string) ([]StoreItem, []StorePurchase, er
 	for _, p := range ps {
 		counts[p.ItemID]++
 	}
-	items := make([]StoreItem, 0, len(storeCatalogue))
-	for _, it := range storeCatalogue {
+	items := make([]StoreItem, 0, 3)
+	for _, it := range s.listStoreItems() {
 		it.Purchased = counts[it.ID]
-		it.CurrentPrice = storePriceAt(it.BasePrice, it.Purchased)
-		it.NextPrice = storePriceAt(it.BasePrice, it.Purchased+1)
+		it.CurrentPrice = s.storePrice(it.BasePrice, it.Purchased)
+		it.NextPrice = s.storePrice(it.BasePrice, it.Purchased+1)
 		it.AtCap = it.Purchased >= it.Cap
 		items = append(items, it)
 	}
@@ -527,7 +527,7 @@ func (s *Service) StoreState(accountID string) ([]StoreItem, []StorePurchase, er
 // the pool is derived from purchase rows). Replaying the idempotency
 // key returns the original purchase without a second spend.
 func (s *Service) BuyStoreItem(a *Account, itemID, idemKey string) (*StorePurchase, bool, error) {
-	it, ok := storeItemByID(itemID)
+	it, ok := s.storeItemDB(itemID)
 	if !ok {
 		return nil, false, fmt.Errorf("%w: unknown store item %q", ErrValidation, itemID)
 	}
@@ -560,7 +560,7 @@ func (s *Service) BuyStoreItem(a *Account, itemID, idemKey string) (*StorePurcha
 	if step >= it.Cap {
 		return nil, false, fmt.Errorf("%w: %s is capped at %d purchases", ErrStoreCap, it.Name, it.Cap)
 	}
-	price := storePriceAt(it.BasePrice, step)
+	price := s.storePrice(it.BasePrice, step)
 	if _, _, err := s.ledgerPostLocked(a.ID, a.ID, "credits", -price,
 		fmt.Sprintf("resource store %s (purchase %d)", it.ID, step+1), idemKey); err != nil {
 		return nil, false, err // spend failed -> NO purchase row, pool unchanged
@@ -573,7 +573,7 @@ func (s *Service) BuyStoreItem(a *Account, itemID, idemKey string) (*StorePurcha
 		return nil, false, err
 	}
 	s.audit(a.ID, a.ID, "store.purchase",
-		fmt.Sprintf("%s purchase %d for %d credits (next price %d)", it.ID, step+1, price, storePriceAt(it.BasePrice, step+1)))
+		fmt.Sprintf("%s purchase %d for %d credits (next price %d)", it.ID, step+1, price, s.storePrice(it.BasePrice, step+1)))
 	return p, false, nil
 }
 
@@ -661,7 +661,7 @@ func (f FakePaymentProvider) VerifyCallback(ref string, payload []byte, signatur
 // before it can pay — the same "a claim exists as a row before it
 // can pay" rule as Plan v2 §14.
 func (s *Service) CheckoutMembershipCash(a *Account, tier string) (ref string, amountEURCents int64, err error) {
-	price, ok := membershipPriceEURCents(tier)
+	price, ok := s.priceEUR(tier)
 	if !ok {
 		return "", 0, fmt.Errorf("%w: tier must be plus|premium", ErrValidation)
 	}
@@ -719,9 +719,9 @@ func (s *Service) CompleteMembershipCash(ref string, payload []byte, signature s
 		return nil, false, fmt.Errorf("%w: checkout row carries no tier", ErrValidation)
 	}
 	now := s.clock.Now()
-	ends := now.Add(MembershipDays * 24 * time.Hour)
+	ends := now.Add(time.Duration(s.cfgI("membership.days", MembershipDays)) * 24 * time.Hour)
 	if a.Tier == tier && a.MembershipEndsAt != nil && a.MembershipEndsAt.After(now) {
-		ends = a.MembershipEndsAt.Add(MembershipDays * 24 * time.Hour)
+		ends = a.MembershipEndsAt.Add(time.Duration(s.cfgI("membership.days", MembershipDays)) * 24 * time.Hour)
 	}
 	if _, err := s.store.exec(
 		`UPDATE accounts SET tier=?, membership_source='cash_fake', membership_starts_at=?, membership_ends_at=? WHERE id=?`,

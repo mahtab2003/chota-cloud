@@ -480,13 +480,16 @@ func (s *Service) ConvertTokensToCredits(a *Account, tokens int64, idemKey strin
 	defer s.writeMu.Unlock()
 	stem := "convert:" + idemKey
 	// Replay? The token-spend entry with this stem already exists.
-	var n int
-	if err := s.store.queryRow(`SELECT COUNT(*) FROM ledger_entries WHERE account_id=? AND currency='tokens' AND idempotency_key=?`,
-		a.ID, stem).Scan(&n); err != nil {
-		return nil, err
-	}
-	if n > 0 {
-		return &ConversionResult{TokensSpent: tokens, CreditsGained: credits, Ratio: ratio, Replayed: true}, nil
+	// Return the STORED amounts — a replay with a different amount
+	// must not be told it converted what it did not.
+	var spent int64
+	err := s.store.queryRow(`SELECT amount FROM ledger_entries WHERE account_id=? AND currency='tokens' AND idempotency_key=?`,
+		a.ID, stem).Scan(&spent)
+	if err == nil {
+		var gained int64
+		_ = s.store.queryRow(`SELECT amount FROM ledger_entries WHERE account_id=? AND currency='credits' AND idempotency_key=?`,
+			a.ID, stem).Scan(&gained)
+		return &ConversionResult{TokensSpent: -spent, CreditsGained: gained, Ratio: ratio, Replayed: true}, nil
 	}
 	if _, _, err := s.ledgerPostLocked(a.ID, a.ID, "tokens", -tokens,
 		fmt.Sprintf("convert tokens to credits (%d:1)", ratio), stem); err != nil {

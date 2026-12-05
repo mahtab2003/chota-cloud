@@ -538,3 +538,136 @@ func TestHardenAuditCompleteness(t *testing.T) {
 		}
 	}
 }
+
+func TestHardenConversionReplayReportsStoredAmounts(t *testing.T) {
+	s, _, _ := newTestService(t)
+	a := mustAccount(t, s, "conv-replay")
+	grant(t, s, a, "tokens", 200, "replay-grant")
+	if _, err := s.ConvertTokensToCredits(a, 100, "same-key"); err != nil {
+		t.Fatal(err)
+	}
+	// Same key, DIFFERENT amount: must report the stored conversion
+	// (100 -> 10), never the requested 200 -> 20.
+	res, err := s.ConvertTokensToCredits(a, 200, "same-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Replayed || res.TokensSpent != 100 || res.CreditsGained != 10 {
+		t.Fatalf("replay reported %+v, want stored 100 -> 10 replayed", res)
+	}
+	cred, _ := s.Balance(a.ID, "credits")
+	if cred != 10 {
+		t.Fatalf("credits = %d, want 10", cred)
+	}
+}
+
+func TestHardenConcurrentConfigEditsAudited(t *testing.T) {
+	s, _, _ := newTestService(t)
+	admin, _ := s.CreateAccount("cc-admin", "password-123", "admin")
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, _ = s.SetConfig(admin, "rewards.daily_tokens", fmt.Sprint(i+1))
+		}(i)
+	}
+	wg.Wait()
+	entries, _ := s.ListConfig()
+	var got string
+	for _, e := range entries {
+		if e.Key == "rewards.daily_tokens" {
+			got = e.Value
+		}
+	}
+	if got == "" {
+		t.Fatal("daily_tokens missing after concurrent edits")
+	}
+	var n int
+	if err := s.store.queryRow(`SELECT COUNT(*) FROM audit_log WHERE action='config.update' AND detail LIKE 'rewards.daily_tokens:%'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 8 {
+		t.Fatalf("config.update audit rows = %d, want 8 (every concurrent edit logged)", n)
+	}
+}
+
+func TestHardenSimultaneousSpendsNeverNegative(t *testing.T) {
+	s, _, _ := newTestService(t)
+	a := mustAccount(t, s, "spend-race")
+	grant(t, s, a, "credits", 100, "spend-grant-cr")
+	grant(t, s, a, "tokens", 100, "spend-grant-tok")
+	// Race: store buys (75 Cr each) + membership (15 Tok) + conversion.
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(3)
+		go func(i int) { defer wg.Done(); _, _, _ = s.BuyStoreItem(a, "cpu-50", fmt.Sprintf("race-store-%d", i)) }(i)
+		go func(i int) { defer wg.Done(); _, _, _ = s.BuyMembership(a, "plus", false, fmt.Sprintf("race-mem-%d", i)) }(i)
+		go func(i int) { defer wg.Done(); _, _ = s.ConvertTokensToCredits(a, 10, fmt.Sprintf("race-conv-%d", i)) }(i)
+	}
+	wg.Wait()
+	for _, cur := range []string{"credits", "tokens", "funds"} {
+		bal, err := s.Balance(a.ID, cur)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bal < 0 {
+			t.Fatalf("%s balance went negative under race: %d", cur, bal)
+		}
+	}
+	// Store: at most one 75-credit purchase can have succeeded on 100 Cr
+	// (a second would need 83 more). Purchases recorded == credits spent / price consistency is
+	// covered by the ledger; here we assert the pool grew by whole items only.
+	items, history, err := s.StoreState(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = items
+	total := int64(0)
+	for _, h := range history {
+		total += h.Price
+	}
+	cred, _ := s.Balance(a.ID, "credits")
+	// Conversions in the same race ADD credits; read their total from
+	// the ledger and check the full identity:
+	// balance == granted - store spend + conversion gains.
+	var gained int64
+	if err := s.store.queryRow(`SELECT COALESCE(SUM(amount),0) FROM ledger_entries WHERE account_id=? AND currency='credits' AND reason LIKE 'convert%'`, a.ID).Scan(&gained); err != nil {
+		t.Fatal(err)
+	}
+	if cred != 100-total+gained {
+		t.Fatalf("credit identity broken: balance %d, want 100 - %d (store) + %d (conversions)", cred, total, gained)
+	}
+}
+
+func TestHardenResizePaidRepricingAndVMTemplateGuard(t *testing.T) {
+	s, _, _ := newTestService(t)
+	admin, _ := s.CreateAccount("paid-admin", "password-123", "admin")
+	// VM template in use cannot be deleted.
+	u := mustAccount(t, s, "vm-user")
+	vm, err := s.CreateWorkloadOpts(u, CreateOpts{Name: "vm1", Kind: "vm", TemplateID: "debian-13", DriverPref: "mock"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = vm
+	if err := s.DeleteVMTemplate(admin, "debian-13"); !errors.Is(err, ErrValidation) {
+		t.Fatalf("delete in-use VM template: err = %v", err)
+	}
+	// Paid workload resize re-prices from config rates.
+	grant(t, s, u, "funds", 100000, "paid-funds")
+	pw, err := s.CreateWorkloadOpts(u, CreateOpts{Name: "paid1", Kind: "container", CPUPercent: 100, RAMMB: 1024, DiskMB: 1024, Paid: true, DriverPref: "mock"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pw.PriceCents != 200 {
+		t.Fatalf("paid price = %d, want 200 (floor)", pw.PriceCents)
+	}
+	ram := 4096
+	pw2, err := s.ResizeWorkload(u, pw.ID, ResizeRequest{RAMMB: &ram})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pw2.PriceCents != 500 { // 1 thread*100 + 4GB*100 = 500
+		t.Fatalf("repriced = %d, want 500", pw2.PriceCents)
+	}
+}

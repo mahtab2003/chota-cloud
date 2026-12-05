@@ -730,9 +730,32 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 	// meet the template minimums.
 	var tmpl *Template
 	var vmTmpl *VMTemplate
+	var osTmpl *OSTemplate
 	env := map[string]string{}
 	if o.TemplateID != "" {
 		switch kind {
+		case "container":
+			// Design4: sandbox OS catalogue — a container created
+			// with an OS template takes its sizes (defaults when a
+			// size is left at 0, minimums enforced) and its engine
+			// image references (LXC vztmpl + Docker image).
+			t, ok := s.osTemplateByID(o.TemplateID)
+			if !ok {
+				return nil, fmt.Errorf("%w: unknown OS template %q", ErrValidation, o.TemplateID)
+			}
+			osTmpl = &t
+			if cpu == 0 {
+				cpu = t.DefaultCPU
+			}
+			if ram == 0 {
+				ram = t.DefaultRAMMB
+			}
+			if disk == 0 {
+				disk = t.DefaultDiskMB
+			}
+			if err := t.validateSizes(cpu, ram, disk); err != nil {
+				return nil, err
+			}
 		case "game":
 			t, ok := s.gameTemplateByID(o.TemplateID)
 			if !ok {
@@ -773,7 +796,7 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 				return nil, err
 			}
 		default:
-			return nil, fmt.Errorf("%w: templates apply to game/app and VM workloads only", ErrValidation)
+			return nil, fmt.Errorf("%w: templates apply to game/app, container and VM workloads only", ErrValidation)
 		}
 	}
 	if kind != "vm" && (o.CIUser != "" || o.CIPassword != "" || o.SSHKeys != "") {
@@ -970,6 +993,14 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 		w.VMTemplateVMID = vmTmpl.TemplateVMID
 		w.VMTemplateDiskMB = vmTmpl.DiskMB
 	}
+	if osTmpl != nil {
+		// Design4: the workload records the OS template id, the
+		// Docker image ref (display + mock path) and the LXC vztmpl
+		// ref the Proxmox driver will pass as ostemplate.
+		w.TemplateID = osTmpl.ID
+		w.Image = osTmpl.DockerImage
+		w.LXCTemplate = osTmpl.LXCTemplate
+	}
 	w.CIUser = o.CIUser
 	w.CIPassword = o.CIPassword // transient: handed to the driver below, never persisted
 	w.SSHKeys = o.SSHKeys
@@ -1038,10 +1069,10 @@ func (s *Service) CreateWorkloadOpts(a *Account, o CreateOpts) (*Workload, error
 		nextChargeAt = fmtT(*w.NextChargeAt)
 	}
 	_, err = s.store.exec(
-		`INSERT INTO workloads(id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, ci_user, ssh_keys, last_activity_at, queued_at, queue_priority, paid, price_cents, billing_state, next_charge_at, past_due_since, created_at, updated_at)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO workloads(id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, lxc_template, ports, env, ci_user, ssh_keys, last_activity_at, queued_at, queue_priority, paid, price_cents, billing_state, next_charge_at, past_due_since, created_at, updated_at)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		w.ID, w.AccountID, w.Name, w.Kind, w.CPUPercent, w.RAMMB, w.DiskMB, w.State, w.ProviderID, w.Driver, w.NodeID,
-		w.TemplateID, w.Image, string(portsJSON), string(envJSON), w.CIUser, w.SSHKeys, fmtT(w.LastActivityAt), queuedAt, w.QueuePriority,
+		w.TemplateID, w.Image, w.LXCTemplate, string(portsJSON), string(envJSON), w.CIUser, w.SSHKeys, fmtT(w.LastActivityAt), queuedAt, w.QueuePriority,
 		boolInt(w.Paid), w.PriceCents, w.BillingState, nextChargeAt, "", fmtT(w.CreatedAt), fmtT(w.UpdatedAt))
 	if err != nil {
 		if pid != "" {
@@ -1126,14 +1157,14 @@ func (s *Service) GetWorkload(accountID, id string) (*Workload, error) {
 	return w, nil
 }
 
-const workloadCols = `id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, ports, env, ci_user, ssh_keys, last_activity_at, queued_at, queue_priority, limbo_since, hibernated_at, runtime_hold, was_running, created_at, updated_at, paid, price_cents, billing_state, next_charge_at, past_due_since`
+const workloadCols = `id, account_id, name, kind, cpu_percent, ram_mb, disk_mb, state, provider_id, driver, node_id, template_id, image, lxc_template, ports, env, ci_user, ssh_keys, last_activity_at, queued_at, queue_priority, limbo_since, hibernated_at, runtime_hold, was_running, created_at, updated_at, paid, price_cents, billing_state, next_charge_at, past_due_since`
 
 func scanWorkload(r scanner) (*Workload, error) {
 	var w Workload
 	var ca, ua, portsJSON, envJSON, la, qa, ls, ha string
 	var rHold, wasRun, paid int
 	var nca, pds string
-	if err := r.Scan(&w.ID, &w.AccountID, &w.Name, &w.Kind, &w.CPUPercent, &w.RAMMB, &w.DiskMB, &w.State, &w.ProviderID, &w.Driver, &w.NodeID, &w.TemplateID, &w.Image, &portsJSON, &envJSON, &w.CIUser, &w.SSHKeys, &la, &qa, &w.QueuePriority, &ls, &ha, &rHold, &wasRun, &ca, &ua, &paid, &w.PriceCents, &w.BillingState, &nca, &pds); err != nil {
+	if err := r.Scan(&w.ID, &w.AccountID, &w.Name, &w.Kind, &w.CPUPercent, &w.RAMMB, &w.DiskMB, &w.State, &w.ProviderID, &w.Driver, &w.NodeID, &w.TemplateID, &w.Image, &w.LXCTemplate, &portsJSON, &envJSON, &w.CIUser, &w.SSHKeys, &la, &qa, &w.QueuePriority, &ls, &ha, &rHold, &wasRun, &ca, &ua, &paid, &w.PriceCents, &w.BillingState, &nca, &pds); err != nil {
 		return nil, err
 	}
 	w.Paid = paid != 0

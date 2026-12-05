@@ -83,6 +83,10 @@ func (s *Server) hardenRoutes() {
 	s.mux.HandleFunc("POST /api/admin/templates", s.capAdmin(CapConfigManage, s.handleAdminGameTemplateUpsert))
 	s.mux.HandleFunc("PUT /api/admin/templates/{id}", s.capAdmin(CapConfigManage, s.handleAdminGameTemplateUpsert))
 	s.mux.HandleFunc("DELETE /api/admin/templates/{id}", s.capAdmin(CapConfigManage, s.handleAdminGameTemplateDelete))
+	s.mux.HandleFunc("GET /api/admin/os-templates", s.capAdmin(CapConfigManage, s.handleAdminOSTemplatesList))
+	s.mux.HandleFunc("POST /api/admin/os-templates", s.capAdmin(CapConfigManage, s.handleAdminOSTemplateUpsert))
+	s.mux.HandleFunc("PUT /api/admin/os-templates/{id}", s.capAdmin(CapConfigManage, s.handleAdminOSTemplateUpsert))
+	s.mux.HandleFunc("DELETE /api/admin/os-templates/{id}", s.capAdmin(CapConfigManage, s.handleAdminOSTemplateDelete))
 	s.mux.HandleFunc("GET /api/admin/vm-templates", s.capAdmin(CapConfigManage, s.handleAdminVMTemplatesList))
 	s.mux.HandleFunc("POST /api/admin/vm-templates", s.capAdmin(CapConfigManage, s.handleAdminVMTemplateUpsert))
 	s.mux.HandleFunc("PUT /api/admin/vm-templates/{id}", s.capAdmin(CapConfigManage, s.handleAdminVMTemplateUpsert))
@@ -299,6 +303,47 @@ func (s *Server) handleAdminGameTemplateUpsert(w http.ResponseWriter, r *http.Re
 
 func (s *Server) handleAdminGameTemplateDelete(w http.ResponseWriter, r *http.Request, a *Account) {
 	if err := s.svc.DeleteGameTemplate(a, r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleAdminOSTemplatesList(w http.ResponseWriter, r *http.Request, a *Account) {
+	items, err := s.svc.listOSTemplateEntries()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"os_templates": items})
+}
+
+type osTemplateBody struct {
+	OSTemplate
+	Enabled *bool `json:"enabled"`
+}
+
+func (s *Server) handleAdminOSTemplateUpsert(w http.ResponseWriter, r *http.Request, a *Account) {
+	var b osTemplateBody
+	if !decode(w, r, &b) {
+		return
+	}
+	if id := r.PathValue("id"); id != "" {
+		b.ID = id
+	}
+	en := true
+	if b.Enabled != nil {
+		en = *b.Enabled
+	}
+	if err := s.svc.UpsertOSTemplate(a, b.OSTemplate, en); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]string{"status": "saved", "id": b.ID})
+}
+
+func (s *Server) handleAdminOSTemplateDelete(w http.ResponseWriter, r *http.Request, a *Account) {
+	if err := s.svc.DeleteOSTemplate(a, r.PathValue("id")); err != nil {
 		writeErr(w, err)
 		return
 	}

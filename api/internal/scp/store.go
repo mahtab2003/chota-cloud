@@ -73,6 +73,11 @@ type Workload struct {
 	// the platform range, and the effective environment.
 	TemplateID string            `json:"template_id,omitempty"`
 	Image      string            `json:"image,omitempty"`
+	// Design4: for containers created from a sandbox OS template,
+	// the Proxmox vztmpl reference the LXC driver must use as
+	// ostemplate (persisted: a queued container is only created on
+	// the node at queue release, long after the create call).
+	LXCTemplate string `json:"lxc_template,omitempty"`
 	Ports      []int             `json:"ports,omitempty"`
 	Env        map[string]string `json:"env,omitempty"`
 	// Phase 4: VM (KVM) cloud-init identity. CIUser and SSHKeys are
@@ -399,6 +404,7 @@ func (s *Store) migrate() error {
 			state TEXT NOT NULL, provider_id TEXT NOT NULL DEFAULT '', suspended_by TEXT NOT NULL DEFAULT '',
 			driver TEXT NOT NULL DEFAULT '', node_id TEXT NOT NULL DEFAULT '',
 			template_id TEXT NOT NULL DEFAULT '', image TEXT NOT NULL DEFAULT '',
+			lxc_template TEXT NOT NULL DEFAULT '',
 			ports TEXT NOT NULL DEFAULT '', env TEXT NOT NULL DEFAULT '',
 			ci_user TEXT NOT NULL DEFAULT '', ssh_keys TEXT NOT NULL DEFAULT '',
 			last_activity_at TEXT NOT NULL DEFAULT '', queued_at TEXT NOT NULL DEFAULT '',
@@ -513,6 +519,15 @@ func (s *Store) migrate() error {
 			def_ram_mb INTEGER NOT NULL DEFAULT 0, def_disk_mb INTEGER NOT NULL DEFAULT 0,
 			enabled INTEGER NOT NULL DEFAULT 1,
 			created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE IF NOT EXISTS tpl_os(
+			id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',
+			family TEXT NOT NULL DEFAULT '', lxc_template TEXT NOT NULL DEFAULT '',
+			docker_image TEXT NOT NULL DEFAULT '',
+			min_cpu INTEGER NOT NULL DEFAULT 0, min_ram_mb INTEGER NOT NULL DEFAULT 0,
+			min_disk_mb INTEGER NOT NULL DEFAULT 0, def_cpu INTEGER NOT NULL DEFAULT 0,
+			def_ram_mb INTEGER NOT NULL DEFAULT 0, def_disk_mb INTEGER NOT NULL DEFAULT 0,
+			enabled INTEGER NOT NULL DEFAULT 1,
+			created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')`,
 		`CREATE TABLE IF NOT EXISTS tpl_vm(
 			id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',
 			os_type TEXT NOT NULL DEFAULT '', template_vmid INTEGER NOT NULL DEFAULT 0,
@@ -543,6 +558,8 @@ func (s *Store) migrate() error {
 		// Phase 3 column additions (same pattern as Phase 2).
 		`ALTER TABLE workloads ADD COLUMN template_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE workloads ADD COLUMN image TEXT NOT NULL DEFAULT ''`,
+		// Design4 column addition (sandbox OS template reference).
+		`ALTER TABLE workloads ADD COLUMN lxc_template TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE workloads ADD COLUMN ports TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE workloads ADD COLUMN env TEXT NOT NULL DEFAULT ''`,
 		// Phase 4 column additions (cloud-init identity for VMs).

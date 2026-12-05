@@ -91,6 +91,7 @@ func TestPostgresMigrateEmitsSerialDDL(t *testing.T) {
 	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS link_providers`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS store_items`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS tpl_game`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS tpl_os`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS tpl_vm`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS claim_links`).WillReturnResult(sqlmock.NewResult(0, 0))
 	// Phase 2 ALTERs fail on a fresh Postgres ("already exists" path is
@@ -101,6 +102,8 @@ func TestPostgresMigrateEmitsSerialDDL(t *testing.T) {
 	// Phase 3 ALTERs, same pattern.
 	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN template_id`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN image`).WillReturnResult(sqlmock.NewResult(0, 0))
+	// Design4 ALTER, same pattern.
+	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN lxc_template`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN ports`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`ALTER TABLE workloads ADD COLUMN env`).WillReturnResult(sqlmock.NewResult(0, 0))
 	// Phase 4 ALTERs, same pattern.

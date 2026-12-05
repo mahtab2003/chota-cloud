@@ -97,7 +97,7 @@ var configDefs = []ConfigDef{
 	{"limits.docker_pids_limit", "int", "512", 0, 1000000, "Docker PidsLimit enforced per container (0 = engine default)"},
 	{"limits.compliance_minutes", "int", "5", 1, 1440, "Compliance worker: minutes between enforced-limit re-reads per workload"},
 	{"limits.create_per_hour", "int", "10", 0, 100000, "Create rate limit per account per hour (0 = off); excess creates get HTTP 429"},
-	{"limits.max_workloads_per_account", "int", "0", 0, 100000, "Workload quota per account (0 = no quota); shown as used/total in the panel"},
+	{"limits.max_workloads_per_account", "int", "25", 0, 100000, "Workload quota per account (0 = no quota); shown as used/total in the panel"},
 	{"platform.default_region", "json", `"Frankfurt, Germany"`, 0, 0, "Region label for nodes without their own location (JSON string)"},
 }
 
@@ -174,6 +174,11 @@ func (s *Service) ensureHarden() {
 			env, _ := json.Marshal(t.Env)
 			_, _ = s.store.exec(`INSERT INTO tpl_game(id, name, description, image, container_ports, env, min_cpu, min_ram_mb, min_disk_mb, def_cpu, def_ram_mb, def_disk_mb, enabled, created_at, updated_at)
 				VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, t.ID, t.Name, t.Description, t.Image, string(ports), string(env),
+				t.MinCPUPercent, t.MinRAMMB, t.MinDiskMB, t.DefaultCPU, t.DefaultRAMMB, t.DefaultDiskMB, 1, now, now)
+		}
+		for _, t := range osTemplateCatalogue {
+			_, _ = s.store.exec(`INSERT INTO tpl_os(id, name, description, family, lxc_template, docker_image, min_cpu, min_ram_mb, min_disk_mb, def_cpu, def_ram_mb, def_disk_mb, enabled, created_at, updated_at)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, t.ID, t.Name, t.Description, t.Family, t.LXCTemplate, t.DockerImage,
 				t.MinCPUPercent, t.MinRAMMB, t.MinDiskMB, t.DefaultCPU, t.DefaultRAMMB, t.DefaultDiskMB, 1, now, now)
 		}
 		for _, t := range vmTemplateCatalogue {

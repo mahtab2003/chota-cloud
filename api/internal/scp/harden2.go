@@ -556,6 +556,12 @@ func (s *Service) ResizeWorkload(a *Account, id string, req ResizeRequest) (*Wor
 	// Template minimums still bind after a resize.
 	if w.TemplateID != "" {
 		switch w.Kind {
+		case "container":
+			if t, ok := s.osTemplateByID(w.TemplateID); ok {
+				if err := t.validateSizes(cpu, ram, disk); err != nil {
+					return nil, err
+				}
+			}
 		case "game":
 			if t, ok := s.gameTemplateByID(w.TemplateID); ok {
 				if err := t.validateSizes(cpu, ram, disk); err != nil {

@@ -293,10 +293,17 @@ func (p *ProxmoxProvisioner) createLXC(w *Workload) (string, error) {
 		diskGB = 1
 	}
 	hostname := sanitizePVEName(w.Name)
+	// Design4: a sandbox created from an OS template uses that
+	// entry's vztmpl reference; containers without one keep the
+	// node's configured default template.
+	osTemplate := p.Template
+	if w.LXCTemplate != "" {
+		osTemplate = w.LXCTemplate
+	}
 	form := url.Values{
 		"vmid":         {strconv.Itoa(vmid)},
 		"hostname":     {hostname},
-		"ostemplate":   {p.Template},
+		"ostemplate":   {osTemplate},
 		"cores":        {strconv.Itoa(cores)},
 		"memory":       {strconv.Itoa(w.RAMMB)},
 		"swap":         {strconv.Itoa(w.LXCSwapMB)},

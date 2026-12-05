@@ -46,6 +46,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/platform", s.auth(s.handlePlatform))
 	s.mux.HandleFunc("GET /api/templates", s.auth(s.handleTemplates))
 	s.mux.HandleFunc("GET /api/vm-templates", s.auth(s.handleVMTemplates))
+	s.mux.HandleFunc("GET /api/os-templates", s.auth(s.handleOSTemplates))
 	s.mux.HandleFunc("GET /api/workloads/{id}/logs", s.auth(s.handleWorkloadLogs))
 	s.mux.HandleFunc("POST /api/workloads/{id}/start", s.auth(s.handleWorkloadStart))
 	s.mux.HandleFunc("POST /api/workloads/{id}/stop", s.auth(s.handleWorkloadStop))
@@ -367,6 +368,12 @@ func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request, a *Acco
 // handleVMTemplates serves the VM (KVM) template catalogue (Phase 4).
 func (s *Server) handleVMTemplates(w http.ResponseWriter, r *http.Request, a *Account) {
 	writeJSON(w, 200, map[string]any{"vm_templates": s.svc.vmTemplates()})
+}
+
+// handleOSTemplates serves the sandbox OS catalogue (Design4):
+// the operating systems a container can be created from.
+func (s *Server) handleOSTemplates(w http.ResponseWriter, r *http.Request, a *Account) {
+	writeJSON(w, 200, map[string]any{"os_templates": s.svc.osTemplates()})
 }
 
 // handleWorkloadLogs returns a plain-text log tail for agent/mock

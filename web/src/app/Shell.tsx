@@ -1,0 +1,275 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
+import {
+  Activity, Boxes, Cloud, Gift, KeyRound, LayoutDashboard, Menu, Plug, Scale, Server, Settings,
+  ShieldAlert, SlidersHorizontal, Star, Store, Ticket, Wallet, X, type LucideIcon,
+} from 'lucide-react'
+import { useApp } from './AppContext'
+import PoolMeters from '../components/PoolMeters'
+
+interface NavEntry {
+  to: string
+  label: string
+  icon: LucideIcon
+  end?: boolean
+  badge?: number
+}
+
+function useCountdown(endsAt: string | null): string {
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    if (!endsAt) return
+    const t = setInterval(() => setTick((x) => x + 1), 1000)
+    return () => clearInterval(t)
+  }, [endsAt])
+  if (!endsAt) return ''
+  const ms = new Date(endsAt).getTime() - Date.now()
+  if (ms <= 0) return 'ending…'
+  const s = Math.floor(ms / 1000)
+  return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s remaining`
+}
+
+const TITLES: [string, string][] = [
+  ['/workloads', 'Workloads'],
+  ['/wallet', 'Wallet'],
+  ['/membership', 'Membership'],
+  ['/store', 'Resource Store'],
+  ['/claims', 'Claim Centre'],
+  ['/tickets', 'Support tickets'],
+  ['/standing', 'Standing'],
+  ['/activity', 'Activity'],
+  ['/admin/audit', 'Audit log'],
+  ['/admin/nodes', 'Nodes'],
+  ['/admin/settings', 'Platform settings'],
+  ['/admin/providers', 'Providers'],
+  ['/admin/roles', 'Roles & permissions'],
+  ['/admin', 'Admin console'],
+  ['/status', 'Service status'],
+  ['/terms', 'Terms of Service'],
+  ['/privacy', 'Privacy Policy'],
+  ['/aup', 'Acceptable Use Policy'],
+  ['/', 'Dashboard'],
+]
+
+function titleFor(pathname: string): string {
+  for (const [prefix, title] of TITLES) {
+    if (prefix === '/' ? pathname === '/' : pathname.startsWith(prefix)) return title
+  }
+  return 'SingleCloud'
+}
+
+/** App shell (redesign): desktop sidebar + mobile offcanvas drawer
+ * sharing ONE sidebar render, topbar, suspension banners, mobile
+ * bottom nav. The drawer keeps the behaviour the icon pass shipped:
+ * backdrop / Escape / close-button dismissal, focus in on open and
+ * back to the trigger on close, body scroll locked while open. */
+export default function Shell({ children }: { children?: ReactNode }) {
+  const { account, pool, runtime, suspension, balances, ticketUnread, logout } = useApp()
+  const location = useLocation()
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const menuBtnRef = useRef<HTMLButtonElement | null>(null)
+  const drawerRef = useRef<HTMLElement | null>(null)
+  const closeDrawer = useCallback(() => setDrawerOpen(false), [])
+  const countdown = useCountdown(suspension?.ends_at ?? null)
+
+  useEffect(() => {
+    setDrawerOpen(false)
+  }, [location.pathname])
+
+  useEffect(() => {
+    if (!drawerOpen) return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDrawerOpen(false)
+    }
+    document.addEventListener('keydown', onKey)
+    drawerRef.current
+      ?.querySelector<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')
+      ?.focus()
+    return () => {
+      document.body.style.overflow = prevOverflow
+      document.removeEventListener('keydown', onKey)
+      menuBtnRef.current?.focus()
+    }
+  }, [drawerOpen])
+
+  if (!account) return null
+
+  const mainNav: NavEntry[] = [
+    { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
+    { to: '/workloads', label: 'Workloads', icon: Boxes },
+    { to: '/wallet', label: 'Wallet', icon: Wallet },
+    { to: '/membership', label: 'Membership', icon: Star },
+    { to: '/store', label: 'Store', icon: Store },
+    { to: '/claims', label: 'Claim Centre', icon: Gift },
+    { to: '/tickets', label: 'Tickets', icon: Ticket, badge: ticketUnread },
+    { to: '/standing', label: 'Standing', icon: Scale },
+    { to: '/activity', label: 'Activity', icon: Activity },
+  ]
+  const adminNav: NavEntry[] = [
+    { to: '/admin', label: 'Admin', icon: Settings, end: true, badge: ticketUnread },
+    { to: '/admin/audit', label: 'Audit log', icon: ShieldAlert },
+    { to: '/admin/nodes', label: 'Nodes', icon: Server },
+    { to: '/admin/settings', label: 'Settings', icon: SlidersHorizontal },
+    { to: '/admin/providers', label: 'Providers', icon: Plug },
+    { to: '/admin/roles', label: 'Roles', icon: KeyRound },
+  ]
+  const bottomNav = account.role === 'admin' ? [...mainNav.slice(0, 6), ...adminNav.slice(0, 1)] : mainNav
+
+  const navList = (entries: NavEntry[], onNavigate?: () => void) => (
+    <>
+      {entries.map((n) => (
+        <NavLink
+          key={n.to}
+          to={n.to}
+          end={n.end}
+          className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+          onClick={onNavigate}
+        >
+          <n.icon size={18} strokeWidth={2} aria-hidden="true" /> {n.label}
+          {n.badge !== undefined && n.badge > 0 && (
+            <span className="nav-badge" aria-label={`${n.badge} unread ticket messages`}>
+              {n.badge}
+            </span>
+          )}
+        </NavLink>
+      ))}
+    </>
+  )
+
+  const sidebarContent = (onNavigate?: () => void): ReactNode => (
+    <>
+      <Link to="/" className="brand" onClick={onNavigate}>
+        <span className="brand-mark">
+          <Cloud size={17} aria-hidden="true" />
+        </span>
+        <span style={{ color: 'var(--text)' }}>
+          Single<span>Cloud</span>
+        </span>
+      </Link>
+      <div className="nav-section">Platform</div>
+      {navList(mainNav, onNavigate)}
+      {account.role === 'admin' && (
+        <>
+          <div className="nav-section">Administration</div>
+          {navList(adminNav, onNavigate)}
+        </>
+      )}
+      <div className="sidebar-spacer" />
+      {pool && <PoolMeters pool={pool} balances={balances} runtime={runtime} />}
+      <div className="footer-links">
+        <Link to="/status">Status</Link>
+        <Link to="/terms">Terms</Link>
+        <Link to="/privacy">Privacy</Link>
+        <Link to="/aup">AUP</Link>
+      </div>
+      {onNavigate && (
+        <div className="drawer-user">
+          <span className="user-chip">
+            <span className="avatar" aria-hidden="true">{account.username.slice(0, 2)}</span>
+            <span className="who">
+              {account.username} · {account.role} · {account.tier ?? 'free'}
+            </span>
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={async () => {
+              onNavigate()
+              await logout()
+            }}
+          >
+            Log out
+          </button>
+        </div>
+      )}
+    </>
+  )
+
+  return (
+    <div className="shell">
+      <aside className="sidebar">{sidebarContent()}</aside>
+
+      {drawerOpen && (
+        <div className="drawer-root">
+          <div className="drawer-backdrop" data-testid="drawer-backdrop" onClick={closeDrawer} />
+          <aside
+            className="sidebar offcanvas"
+            id="mobile-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Navigation menu"
+            ref={drawerRef}
+          >
+            <button type="button" className="drawer-close" aria-label="Close menu" onClick={closeDrawer}>
+              <X size={20} aria-hidden="true" />
+            </button>
+            {sidebarContent(closeDrawer)}
+          </aside>
+        </div>
+      )}
+
+      <div className="main">
+        <header className="topbar">
+          <button
+            type="button"
+            ref={menuBtnRef}
+            className="menu-btn"
+            aria-label="Open menu"
+            aria-expanded={drawerOpen}
+            aria-controls="mobile-drawer"
+            onClick={() => setDrawerOpen(true)}
+          >
+            <Menu size={22} aria-hidden="true" />
+          </button>
+          <span className="crumb">{titleFor(location.pathname)}</span>
+          <div className="spacer" />
+          <span className="user-chip">
+            <span className="avatar" aria-hidden="true">{account.username.slice(0, 2)}</span>
+            <span className="who">
+              {account.username} · {account.role} · {account.tier ?? 'free'}
+              {account.review_state === 'review' ? ' · under review' : ''}
+              {account.discord_linked ? ` · Discord: ${account.discord_username}` : ''}
+            </span>
+          </span>
+          <button type="button" className="btn btn-sm btn-logout" onClick={logout}>
+            Log out
+          </button>
+        </header>
+
+        <main className="content" key={location.pathname}>
+          {suspension && (
+            <div className="banner" role="alert">
+              <h3>Account suspended{suspension.level ? ` — level ${suspension.level}` : ''}</h3>
+              <p>
+                {suspension.reason} — workloads are suspended. Automatic restore at{' '}
+                {new Date(suspension.ends_at).toLocaleTimeString()} ({countdown}).
+                {suspension.level && suspension.level >= 3
+                  ? ' This suspension is part of an account review and ends only when the review resolves.'
+                  : ' Think this is wrong? See the Standing page for how appeals work.'}
+              </p>
+            </div>
+          )}
+          {account.review_state === 'review' && !suspension && (
+            <div className="banner warn" role="alert">
+              <h3>Account under review</h3>
+              <p>Your account is in the review state of the enforcement ladder. See the Standing page for details and how to appeal.</p>
+            </div>
+          )}
+          {children ?? <Outlet />}
+        </main>
+      </div>
+
+      <nav className="bottom-nav" aria-label="Mobile">
+        {bottomNav.map((n) => (
+          <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => (isActive ? 'active' : '')}>
+            <n.icon size={20} strokeWidth={2} aria-hidden="true" />
+            {n.label}
+            {n.badge !== undefined && n.badge > 0 && <span className="nav-badge">{n.badge}</span>}
+          </NavLink>
+        ))}
+      </nav>
+    </div>
+  )
+}

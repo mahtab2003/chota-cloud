@@ -468,6 +468,7 @@ export const api = {
   createWorkload: (b: { name: string; kind: string; cpu_percent: number; ram_mb: number; disk_mb: number; driver?: string; template_id?: string; ci_user?: string; ci_password?: string; ssh_keys?: string; paid?: boolean }) =>
     req<Workload>('POST', '/api/workloads', b),
   nodes: () => req<{ nodes: NodeInfo[] }>('GET', '/api/admin/nodes'),
+  logs: (id: string, tail = 100) => req<{ logs: string }>('GET', `/api/workloads/${id}/logs?tail=${tail}`),
   startWorkload: (id: string) => req<Workload>('POST', `/api/workloads/${id}/start`),
   stopWorkload: (id: string) => req<Workload>('POST', `/api/workloads/${id}/stop`),
   deleteWorkload: (id: string) => req('DELETE', `/api/workloads/${id}`),

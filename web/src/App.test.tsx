@@ -45,7 +45,7 @@ function mockFetch() {
 describe('App shell', () => {
   beforeEach(() => {
     localStorage.clear()
-    window.location.hash = ''
+    window.history.pushState(null, '', '/')
     vi.stubGlobal('fetch', mockFetch())
   })
   afterEach(() => {
@@ -76,7 +76,7 @@ describe('Mobile offcanvas drawer', () => {
   beforeEach(() => {
     localStorage.clear()
     localStorage.setItem('scp_token', 'test-token')
-    window.location.hash = ''
+    window.history.pushState(null, '', '/')
     vi.stubGlobal('fetch', mockFetch())
   })
   afterEach(() => {

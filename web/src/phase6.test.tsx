@@ -87,7 +87,7 @@ describe('StorePage (Phase 6)', () => {
   ]
   it('shows escalating next prices, caps, and history', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      if (url === '/api/store') {
+      if (url.startsWith('/api/store?')) {
         return json({
           items,
           history: [{ id: 'p1', item_id: 'cpu-50', step: 0, price_credits: 75, created_at: '2026-12-04T00:00:00Z' }],
@@ -96,6 +96,7 @@ describe('StorePage (Phase 6)', () => {
             used_disk_mb: 0, free_cpu_percent: 150, free_ram_mb: 1024, free_disk_mb: 10240, discord_bonus_ram_mb: 0,
             store_cpu_percent: 50, store_ram_mb: 4096, store_disk_mb: 0,
           },
+          total: 1, page: 1, page_size: 10,
         })
       }
       return { ok: false, status: 404, json: async () => ({}) } as Response
@@ -121,7 +122,8 @@ describe('ClaimsPage (Phase 6)', () => {
   it('claims the daily token and flips to the claimed state', async () => {
     let claimed = false
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      if (url === '/api/claims') return json(centre(claimed))
+      if (url.startsWith('/api/claims?')) return json({ state: centre(claimed), claims: [], total: 0, page: 1, page_size: 10 })
+      if (url === '/api/claims/offers') return json({ offers: [] })
       if (url === '/api/claims/daily') {
         claimed = true
         return json({ daily: { amount: 1, bonus: 0, streak: 3, claim_id: 'c1' }, idempotent_replay: false })
@@ -138,7 +140,8 @@ describe('ClaimsPage (Phase 6)', () => {
 
   it('shows the boost rule, the link cap, and no survey anywhere', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      if (url === '/api/claims') return json(centre(false))
+      if (url.startsWith('/api/claims?')) return json({ state: centre(false), claims: [], total: 0, page: 1, page_size: 10 })
+      if (url === '/api/claims/offers') return json({ offers: [] })
       return { ok: false, status: 404, json: async () => ({}) } as Response
     }))
     renderPage(<ClaimsPage />, { app: { account: ACCOUNT } })

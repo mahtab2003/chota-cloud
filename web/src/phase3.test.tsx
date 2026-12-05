@@ -43,7 +43,7 @@ function stubFetch() {
       if (url === '/api/vm-templates') {
         return { ok: true, status: 200, json: async () => ({ vm_templates: [] }) } as Response
       }
-      if (url === '/api/admin/nodes') {
+      if (url.startsWith('/api/admin/nodes')) {
         return {
           ok: true,
           status: 200,
@@ -51,6 +51,7 @@ function stubFetch() {
             nodes: [
               { id: 'n1', name: 'node1', driver: 'agent', endpoint: 'http://agent1:9100', status: 'online', running_count: 1, capacity_cpu_percent: 400, capacity_ram_mb: 8192, capacity_disk_mb: 51200, used_cpu_percent: 25, used_ram_mb: 512, used_disk_mb: 1024, last_heartbeat_at: '2026-12-04T10:00:00Z', created_at: '' },
             ],
+            total: 1, page: 1, page_size: 9,
           }),
         } as Response
       }

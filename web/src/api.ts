@@ -619,9 +619,8 @@ export const api = {
   convert: (tokens: number, idempotency_key: string) =>
     req<ConvertResult>('POST', '/api/wallet/convert', { tokens, idempotency_key }),
   claimDaily: () => req<{ daily: DailyClaimResult; idempotent_replay: boolean }>('POST', '/api/claims/daily'),
-  linkStart: () =>
-    req<{ token: string; url: string; expires_at: string; reward_tokens: number; provider: string }>('POST', '/api/claims/link/start'),
-  linkComplete: (token: string) => req<{ claim: Claim }>('POST', '/api/claims/link/complete', { token }),
+  // Legacy /claims/link/start + complete were replaced by the
+  // offers + mint flow (claimOffers / mintLink above) in hardening.
   inviteCreate: (username: string) => req<Invite>('POST', '/api/claims/invite', { username }),
   banners: () => req<{ banners: BannerSlot[] }>('GET', '/api/banners'),
 

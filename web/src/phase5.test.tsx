@@ -67,6 +67,17 @@ const base = {
 }
 
 function renderList(workloads: Workload[]) {
+  // The list pages server-side now: serve the same rows from the
+  // paged endpoint the page fetches.
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      if (url.startsWith('/api/workloads?')) {
+        return { ok: true, status: 200, json: async () => ({ workloads, total: workloads.length, page: 1, page_size: 10 }) } as Response
+      }
+      return { ok: false, status: 404, json: async () => ({}) } as Response
+    }),
+  )
   return renderPage(<WorkloadListPage />, { app: { ...baseApp(), workloads, pool: POOL } })
 }
 

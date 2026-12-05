@@ -47,7 +47,7 @@ describe('Tickets routes (Phase 8)', () => {
         created = true
         return json({ ...TICKET, id: 't2', subject: 'New problem', status: 'open', unread_count: 0, message_count: 1 })
       }
-      if (url === '/api/tickets') return json({ tickets: created ? [TICKET, { ...TICKET, id: 't2', subject: 'New problem', status: 'open', unread_count: 0, message_count: 1 }] : [TICKET], unread_total: 1 })
+      if (url.startsWith('/api/tickets?')) return json({ tickets: created ? [TICKET, { ...TICKET, id: 't2', subject: 'New problem', status: 'open', unread_count: 0, message_count: 1 }] : [TICKET], unread_total: 1, total: created ? 2 : 1, page: 1, page_size: 10 })
       if (url === '/api/tickets/t2') return json({ ticket: { ...TICKET, id: 't2', subject: 'New problem', status: 'open' }, messages: [{ id: 9, author_role: 'user', author_username: 'ticketuser', body: 'It broke again', created_at: '2026-12-04T02:00:00Z' }] })
       return { ok: false, status: 404, json: async () => ({}) } as Response
     }))
@@ -186,7 +186,7 @@ describe('AdminConsolePage (Phase 8)', () => {
   function stubAdmin(calls: { url: string; body?: string }[]) {
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, body: init?.body as string })
-      if (url === '/api/admin/overview') return json({ stats: STATS, accounts: [ROW] })
+      if (url.startsWith('/api/admin/overview')) return json({ stats: STATS, accounts: [ROW], total: 1, page: 1, page_size: 10 })
       if (url === '/api/admin/ledger/grant' && init?.method === 'POST') return json({ entry: { id: 5, currency: 'tokens', amount: 500, reason: 'helping hand', created_at: '2026-12-04T00:00:00Z' }, idempotent_replay: false })
       if (url.startsWith('/api/admin/audit')) return json({ audit: [{ id: 3, account_id: 'u1', username: 'ticketuser', actor_id: 'a1', action: 'ticket.created', detail: 'general: hi', created_at: '2026-12-04T00:00:00Z' }] })
       if (url === '/api/admin/accounts/u1/lift' && init?.method === 'POST') return json(USER)

@@ -9,11 +9,12 @@ import WorkloadCreatePage from './pages/workloads/Create'
 import WorkloadListPage from './pages/workloads/List'
 import { baseApp, renderPage } from './test-utils'
 
-// New tests for the redesign itself: client-side pagination, create
-// page validation, and the owner additions — admin settings /
-// providers / roles as honest entry-list shells (live values where an
-// API exists, "configuration API arrives in the hardening phase"
-// where it does not, never a fake save), and the audit before → after
+// New tests for the redesign itself: pagination (server-side since
+// the hardening phase — the list endpoint takes ?page=&page_size=
+// and its total drives the pager), create page validation, the
+// admin settings / providers / roles pages (shells in the redesign,
+// fully wired in the hardening phase — the wired behaviour is
+// covered in hardening.test.tsx), and the audit before → after
 // diff view.
 
 afterEach(() => {
@@ -32,25 +33,41 @@ const POOL = {
 }
 
 describe('Workload list pagination (redesign)', () => {
-  it('pages client-side with a size selector and prev/next', async () => {
+  it('pages server-side: requests carry page params and total drives the pager', async () => {
     const workloads = Array.from({ length: 12 }, (_, i) => ({
       id: `w${i + 1}`, name: `srv-${String(i + 1).padStart(2, '0')}`, kind: 'container',
       cpu_percent: 25, ram_mb: 256, disk_mb: 1024, state: 'stopped',
       driver: 'mock', provider_id: `mock-${i + 1}`, created_at: '2026-12-04T00:00:00Z',
     }))
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      urls.push(url)
+      if (url.startsWith('/api/workloads?')) {
+        const q = new URLSearchParams(url.split('?')[1])
+        const page = Number(q.get('page') ?? 1)
+        const size = Number(q.get('page_size') ?? 10)
+        return json({
+          workloads: workloads.slice((page - 1) * size, page * size),
+          total: workloads.length, page, page_size: size,
+        })
+      }
+      return { ok: false, status: 404, json: async () => ({}) } as Response
+    }))
     renderPage(<WorkloadListPage />, { app: { ...baseApp(), workloads: workloads as never, pool: POOL } })
     expect(await screen.findByText('srv-01')).toBeTruthy()
-    // Default page size 10: first page shows 10 rows.
+    // Default page size 10: first page shows 10 rows, total from server.
     expect(screen.getByText(/1–10 of 12/)).toBeTruthy()
     expect(screen.queryByText('srv-11')).toBeNull()
+    expect(urls.some((u) => u === '/api/workloads?page=1&page_size=10')).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
     expect(await screen.findByText('srv-11')).toBeTruthy()
     expect(screen.getByText(/11–12 of 12/)).toBeTruthy()
-    expect(screen.queryByText('srv-01')).toBeNull()
-    // Page size selector re-slices from page 1.
+    expect(urls.some((u) => u === '/api/workloads?page=2&page_size=10')).toBe(true)
+    // Page size selector re-fetches with the new size, back on page 1.
     fireEvent.change(screen.getByLabelText('Items per page'), { target: { value: '25' } })
     expect(await screen.findByText('srv-01')).toBeTruthy()
     expect(screen.getByText(/1–12 of 12/)).toBeTruthy()
+    expect(urls.some((u) => u === '/api/workloads?page=1&page_size=25')).toBe(true)
   })
 })
 
@@ -96,79 +113,66 @@ describe('Workload create validation (redesign)', () => {
   })
 })
 
-const MONEY = {
-  provider: 'fake-stripe (no real payments)', fake_provider: true,
-  warning: 'FAKE payment provider — no real money moves.',
-  topup_packs_cents: [100, 500, 1000],
-  paid_cpu_cents_per_thread_month: 100, paid_ram_cents_per_gb_month: 100,
-  paid_min_cents_month: 200, paid_storage_included_mb: 102400,
-  paid_period_days: 30, paid_past_due_grace_days: 3,
-  snapshot_price_cents: 50, snapshot_period_days: 30,
-}
+const CONFIG = [
+  { key: 'pool.starter_cpu', kind: 'int', default: '100', min: 1, max: 100000, description: 'Starter pool CPU percent granted at signup', value: '100', source: 'default' },
+  { key: 'rewards.boost_tokens', kind: 'int', default: '500', min: 0, max: 1000000, description: 'Tokens per verified Discord server boost (DECIDED)', value: '500', source: 'admin', updated_by: 'admin', updated_at: '2026-12-05T00:00:00Z' },
+]
 
-function stubAdminShells() {
+function stubAdminPages() {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    if (url === '/api/money') return json(MONEY)
-    if (url === '/api/membership') return json({ tier: 'free', auto_renew: false, days_left: 0, price_plus_tokens: 15, price_premium_tokens: 30 })
-    if (url === '/api/store') return json({ items: [], history: [], pool: POOL })
-    if (url === '/api/claims') {
+    if (url === '/api/admin/config') return json({ config: CONFIG })
+    if (url === '/api/admin/providers') {
       return json({
-        daily_claimed_today: false, daily_streak: 0, links_today: 0, links_cap: 10,
-        link_reward_tokens: 1, boost_tokens: 500, boosts_active: 0, discord_linked: false,
-        invites_pending: 0, invites_paid: 0, claims: [],
+        providers: [{ id: 'fake-link', name: 'FakeLink (dev provider)', type: 'fake', payout_tokens: 1, daily_cap: 0, enabled: true, config: 'FAKE provider' }],
       })
     }
-    if (url === '/api/runtime') {
-      return json({ balance_seconds: 0, balance_days: 0, burn_seconds_per_hour: 0, vps_workloads: 0, tier: 'free', seconds_per_token: 86400, in_grace: false, held_workloads: 0 })
-    }
-    if (url === '/api/banners') return json({ banners: [] })
-    if (url === '/api/admin/overview') {
+    if (url === '/api/admin/roles') {
       return json({
-        stats: { accounts: 3, admins: 1, suspended_accounts: 0, open_tickets: 0, workloads_by_kind: {}, workloads_by_state: {}, nodes_total: 0, nodes_online: 0, ledger_totals: {}, ledger_entries: 0 },
-        accounts: [],
+        roles: [
+          { name: 'admin', description: 'Full platform control', caps: ['panel.use', 'config.manage'], builtin: true },
+          { name: 'user', description: 'Standard customer account', caps: ['panel.use'], builtin: true },
+        ],
+        capabilities: ['panel.use', 'config.manage'],
       })
     }
-    if (url.startsWith('/api/admin/audit')) return json({ audit: [] })
+    if (url.startsWith('/api/admin/audit')) return json({ audit: [], total: 0, page: 1, page_size: 25 })
     return { ok: false, status: 404, json: async () => ({}) } as Response
   }))
 }
 
-describe('Admin settings / providers / roles shells (owner additions)', () => {
-  it('settings shows live API values and the honest not-wired notice, with no enabled save', async () => {
-    stubAdminShells()
+describe('Admin settings / providers / roles (hardening-wired)', () => {
+  it('settings renders config entries grouped by prefix with save buttons', async () => {
+    stubAdminPages()
     renderPage(<AdminSettingsPage />)
-    expect(await screen.findByTestId('config-notice')).toBeTruthy()
-    // Live entries read from the existing APIs.
-    expect(await screen.findByText('Starter pool — CPU')).toBeTruthy()
-    expect(screen.getByText('Paid workload — CPU')).toBeTruthy()
-    expect(screen.getByText(/€1\.00 per thread/)).toBeTruthy()
-    // Every Edit affordance is disabled until the config API exists.
-    const edits = screen.getAllByRole('button', { name: /^Edit / })
-    expect(edits.length).toBeGreaterThan(0)
-    expect(edits.every((b) => (b as HTMLButtonElement).disabled)).toBe(true)
-    expect(screen.queryByRole('button', { name: /save/i })).toBeNull()
+    expect(await screen.findByText('pool.starter_cpu')).toBeTruthy()
+    expect(screen.getByText('rewards.boost_tokens')).toBeTruthy()
+    expect(screen.getByText(/source: admin/)).toBeTruthy()
+    expect(screen.queryByTestId('config-notice')).toBeNull()
+    const saves = screen.getAllByRole('button', { name: 'Save' })
+    expect(saves.length).toBe(2)
+    // Nothing dirty yet: saves start disabled.
+    expect(saves.every((b) => (b as HTMLButtonElement).disabled)).toBe(true)
   })
 
-  it('providers lists provider entries from live APIs with the same notice', async () => {
-    stubAdminShells()
+  it('providers lists provider entries from the providers API', async () => {
+    stubAdminPages()
     renderPage(<AdminProvidersPage />)
-    expect(await screen.findByTestId('config-notice')).toBeTruthy()
-    expect(await screen.findByText('Payment provider')).toBeTruthy()
-    expect(screen.getByText(/fake-stripe/)).toBeTruthy()
-    const edits = screen.getAllByRole('button', { name: /^Edit / })
-    expect(edits.every((b) => (b as HTMLButtonElement).disabled)).toBe(true)
+    expect(await screen.findByText('FakeLink (dev provider)')).toBeTruthy()
+    expect(screen.queryByTestId('config-notice')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Create provider' })).toBeTruthy()
   })
 
-  it('roles renders the roles list and a disabled permissions matrix', async () => {
-    stubAdminShells()
+  it('roles renders the roles list and the capability matrix', async () => {
+    stubAdminPages()
     renderPage(<AdminRolesPage />)
-    expect(await screen.findByTestId('config-notice')).toBeTruthy()
-    // 'admin' / 'user' appear in both the roles list and the matrix header.
     expect((await screen.findAllByText('admin')).length).toBeGreaterThan(1)
     expect(screen.getAllByText('user').length).toBeGreaterThan(1)
+    expect(screen.getAllByText('builtin').length).toBe(2)
+    expect(screen.queryByTestId('config-notice')).toBeNull()
+    // The read-only matrix reflects the caps; the editor enables its boxes.
     const boxes = screen.getAllByRole('checkbox')
-    expect(boxes.length).toBeGreaterThan(5)
-    expect(boxes.every((b) => (b as HTMLInputElement).disabled)).toBe(true)
+    expect(boxes.length).toBeGreaterThan(3)
+    expect(boxes.some((b) => (b as HTMLInputElement).disabled)).toBe(true)
   })
 })
 

@@ -50,7 +50,7 @@ describe('WalletPage Funds top-up (Phase 7)', () => {
   function stubWallet(payments: unknown[]) {
     let topped = false
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/wallet') return json({ balances: { credits: 0, tokens: 0, funds: 0 }, entries: [] })
+      if (url.startsWith('/api/wallet?')) return json({ balances: { credits: 0, tokens: 0, funds: 0 }, entries: [], total: 0, page: 1, page_size: 10 })
       if (url === '/api/membership') return json({ tier: 'free', auto_renew: false, days_left: 0, price_plus_tokens: 15, price_premium_tokens: 30 })
       if (url === '/api/money') return json(MONEY)
       if (url === '/api/payments') return json({ payments: topped ? [{ id: 'p1', provider: MONEY.provider, provider_ref: 'faketopup_x', kind: 'topup', amount_cents: 500, state: 'pending', created_at: '2026-12-04T00:00:00Z' }] : payments })
@@ -127,7 +127,6 @@ describe('WorkloadCreatePage paid builder (Phase 7)', () => {
 
 describe('WorkloadListPage paid badges (Phase 7)', () => {
   it('badges paid workloads with price, renewal and past-due warning', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404, json: async () => ({}) }) as Response))
     const active = {
       id: 'w1', name: 'dedicated-1', kind: 'container', cpu_percent: 100, ram_mb: 1024, disk_mb: 10240,
       state: 'running', driver: 'mock', provider_id: 'mock-1', created_at: '',
@@ -137,6 +136,10 @@ describe('WorkloadListPage paid badges (Phase 7)', () => {
       ...active, id: 'w2', name: 'dedicated-2', state: 'stopped',
       billing_state: 'past_due', past_due_since: '2026-12-04T00:00:00Z',
     } as Workload
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.startsWith('/api/workloads?')) return json({ workloads: [active, pastDue], total: 2, page: 1, page_size: 10 })
+      return { ok: false, status: 404, json: async () => ({}) } as Response
+    }))
     renderPage(<WorkloadListPage />, { app: { ...baseApp(), workloads: [active, pastDue], pool: POOL } })
     const badges = await screen.findAllByTestId('paid-badge')
     expect(badges.length).toBe(2)

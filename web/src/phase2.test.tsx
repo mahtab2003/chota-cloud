@@ -21,7 +21,7 @@ function stubNodes() {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
-      if (url === '/api/admin/nodes') {
+      if (url.startsWith('/api/admin/nodes')) {
         return {
           ok: true,
           status: 200,
@@ -30,6 +30,7 @@ function stubNodes() {
               { id: 'n1', name: 'pve1', driver: 'proxmox', endpoint: 'https://pve1:8006', status: 'online', running_count: 2, capacity_cpu_percent: 400, capacity_ram_mb: 8192, capacity_disk_mb: 51200, used_cpu_percent: 50, used_ram_mb: 1024, used_disk_mb: 5120, last_heartbeat_at: '2026-12-04T10:00:00Z', created_at: '' },
               { id: 'n2', name: 'pve2', driver: 'proxmox', endpoint: 'https://pve2:8006', status: 'offline', running_count: 0, capacity_cpu_percent: 400, capacity_ram_mb: 8192, capacity_disk_mb: 51200, used_cpu_percent: 0, used_ram_mb: 0, used_disk_mb: 0, last_heartbeat_at: '2026-12-04T08:00:00Z', created_at: '' },
             ],
+            total: 2, page: 1, page_size: 9,
           }),
         } as Response
       }

@@ -1,7 +1,14 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { engineLabel, type Workload } from './api'
-import { WorkloadsPage } from './App'
+import WorkloadCreatePage from './pages/workloads/Create'
+import WorkloadDetailPage from './pages/workloads/Detail'
+import { baseApp, renderPage } from './test-utils'
+
+// Ported to the redesign: the VM template picker lives on the create
+// page (/workloads/new); template/provider/cloud-init provenance
+// lives on the detail page (/workloads/:id) as definition-list rows
+// instead of one card line — same facts, new layout.
 
 describe('engineLabel (Phase 4)', () => {
   const base = { id: 'w1', name: 'vm', kind: 'vm', cpu_percent: 50, ram_mb: 512, disk_mb: 5120, state: 'stopped', created_at: '' } as Workload
@@ -30,6 +37,12 @@ const VM_TEMPLATES = {
   ],
 }
 
+const POOL = {
+  total_cpu_percent: 100, total_ram_mb: 1024, total_disk_mb: 10240,
+  used_cpu_percent: 0, used_ram_mb: 0, used_disk_mb: 0,
+  free_cpu_percent: 100, free_ram_mb: 1024, free_disk_mb: 10240, discord_bonus_ram_mb: 0,
+}
+
 function stubFetch() {
   vi.stubGlobal(
     'fetch',
@@ -40,12 +53,14 @@ function stubFetch() {
       if (url === '/api/templates') {
         return { ok: true, status: 200, json: async () => ({ templates: [] }) } as Response
       }
+      if (url.endsWith('/backups')) return { ok: true, status: 200, json: async () => ({ backups: [], slots: 5 }) } as Response
+      if (url.endsWith('/snapshots')) return { ok: true, status: 200, json: async () => ({ snapshots: [], price_cents_per_month: 50 }) } as Response
       return { ok: false, status: 404, json: async () => ({}) } as Response
     }),
   )
 }
 
-describe('WorkloadsPage VM template picker (Phase 4)', () => {
+describe('WorkloadCreatePage VM template picker (Phase 4)', () => {
   beforeEach(stubFetch)
   afterEach(() => {
     cleanup()
@@ -53,7 +68,7 @@ describe('WorkloadsPage VM template picker (Phase 4)', () => {
   })
 
   it('shows the VM template picker for vm kind and applies template defaults', async () => {
-    render(<WorkloadsPage workloads={[]} refresh={() => {}} suspended={false} />)
+    renderPage(<WorkloadCreatePage />)
     expect(screen.queryByTestId('vm-template-picker')).toBeNull()
     fireEvent.change(screen.getByLabelText(/Kind/), { target: { value: 'vm' } })
     const picker = await screen.findByTestId('vm-template-picker')
@@ -69,16 +84,28 @@ describe('WorkloadsPage VM template picker (Phase 4)', () => {
     expect(screen.getByLabelText(/Cloud-init user/)).toBeTruthy()
     expect(screen.getByLabelText(/SSH public keys/)).toBeTruthy()
   })
+})
 
-  it('renders VM template + provider id + KVM badge on workload cards', async () => {
+describe('WorkloadDetailPage VM provenance (Phase 4)', () => {
+  beforeEach(stubFetch)
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+  })
+
+  it('shows VM template, provider id, KVM badge and cloud-init user', async () => {
     const w = {
       id: 'w7', name: 'vm1', kind: 'vm', cpu_percent: 50, ram_mb: 512, disk_mb: 5120, state: 'running',
       driver: 'proxmox', provider_id: 'pveq:pve1:201', template_id: 'debian-13', ci_user: 'debian', created_at: '',
     } as Workload
-    render(<WorkloadsPage workloads={[w]} refresh={() => {}} suspended={false} />)
-    expect(await screen.findByText(/Template debian-13/)).toBeTruthy()
-    expect(screen.getByText(/pveq:pve1:201/)).toBeTruthy()
-    expect(screen.getByText('Proxmox KVM')).toBeTruthy()
-    expect(screen.getByText(/cloud-init user debian/)).toBeTruthy()
+    renderPage(<WorkloadDetailPage />, {
+      app: { ...baseApp(), workloads: [w], pool: POOL },
+      route: '/workloads/w7',
+      path: '/workloads/:id',
+    })
+    expect(await screen.findByText('debian-13')).toBeTruthy()
+    expect(screen.getByText('pveq:pve1:201')).toBeTruthy()
+    expect(screen.getAllByText('Proxmox KVM').length).toBeGreaterThan(0)
+    expect(screen.getByText('debian')).toBeTruthy()
   })
 })

@@ -1,12 +1,16 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { paidPriceCents, type MoneyConfig, type Workload } from './api'
-import { SnapshotsSection, WalletPage, WorkloadsPage } from './App'
+import { SnapshotsSection } from './pages/workloads/sections'
+import WalletPage from './pages/Wallet'
+import WorkloadCreatePage from './pages/workloads/Create'
+import WorkloadListPage from './pages/workloads/List'
+import { baseApp, renderPage } from './test-utils'
 
-// Phase 7 panel tests: Funds top-up packs + FAKE warning + payment
-// history, the paid builder's live price + Funds guard, paid badges
-// and billing states on cards, and the paid snapshots section. All
-// API calls are stubbed — the Go suite covers the real logic.
+// Phase 7 panel tests, ported to the redesign: the paid builder lives
+// on the create page (/workloads/new), paid badges on the list page,
+// snapshots on the detail page; wallet results arrive as toasts —
+// same facts and messages, new surfaces.
 
 afterEach(() => {
   cleanup()
@@ -15,6 +19,12 @@ afterEach(() => {
 
 function json(body: unknown) {
   return { ok: true, status: 200, json: async () => body } as Response
+}
+
+const POOL = {
+  total_cpu_percent: 100, total_ram_mb: 1024, total_disk_mb: 10240,
+  used_cpu_percent: 0, used_ram_mb: 0, used_disk_mb: 0,
+  free_cpu_percent: 100, free_ram_mb: 1024, free_disk_mb: 10240, discord_bonus_ram_mb: 0,
 }
 
 const MONEY: MoneyConfig = {
@@ -54,12 +64,13 @@ describe('WalletPage Funds top-up (Phase 7)', () => {
 
   it('shows the EUR 1/5/10 packs and the FAKE warning, and starts a checkout', async () => {
     stubWallet([])
-    render(<WalletPage runtime={null} refresh={() => {}} go={() => {}} />)
+    renderPage(<WalletPage />, { app: { runtime: null } })
     const card = await screen.findByTestId('funds-topup')
     expect(card.textContent).toContain('FAKE payment provider — no real money moves')
     expect(card.textContent).toContain('fake-stripe (no real payments)')
     fireEvent.click(screen.getByRole('button', { name: 'Top up €5' }))
-    await waitFor(() => expect(card.textContent).toContain('Checkout started for €5.00'))
+    // The checkout confirmation is a toast in the redesign.
+    expect(await screen.findByText(/Checkout started for €5\.00/)).toBeTruthy()
     await waitFor(() => expect(screen.getByTestId('payments-list').textContent).toContain('pending'))
   })
 
@@ -69,14 +80,14 @@ describe('WalletPage Funds top-up (Phase 7)', () => {
       amount_cents: 500, state: 'paid', created_at: '2026-12-04T00:00:00Z',
       refund_blocked_reason: 'funds balance 100 EUR cents is below the top-up amount 500 — the top-up was already spent',
     }])
-    render(<WalletPage runtime={null} refresh={() => {}} go={() => {}} />)
+    renderPage(<WalletPage />, { app: { runtime: null } })
     const list = await screen.findByTestId('payments-list')
     expect(list.textContent).toContain('refund blocked')
     expect(list.textContent).toContain('already spent')
   })
 })
 
-describe('WorkloadsPage paid builder (Phase 7)', () => {
+describe('WorkloadCreatePage paid builder (Phase 7)', () => {
   function stubCatalogues() {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       if (url === '/api/templates') return json({ templates: [] })
@@ -89,7 +100,7 @@ describe('WorkloadsPage paid builder (Phase 7)', () => {
 
   it('quotes the live price and guards on the Funds balance', async () => {
     stubCatalogues()
-    render(<WorkloadsPage workloads={[]} refresh={() => {}} suspended={false} balances={{ funds: 100 }} />)
+    renderPage(<WorkloadCreatePage />, { app: { ...baseApp(), balances: { funds: 100 } } })
     fireEvent.click(screen.getByTestId('paid-toggle'))
     const price = await screen.findByTestId('paid-price')
     // Defaults 25% CPU / 256 MB RAM -> 1 thread + 1 GB -> EUR 2.00 floor.
@@ -102,7 +113,7 @@ describe('WorkloadsPage paid builder (Phase 7)', () => {
 
   it('enables creation when Funds cover the price, and the price follows the size', async () => {
     stubCatalogues()
-    render(<WorkloadsPage workloads={[]} refresh={() => {}} suspended={false} balances={{ funds: 1000 }} />)
+    renderPage(<WorkloadCreatePage />, { app: { ...baseApp(), balances: { funds: 1000 } } })
     fireEvent.click(screen.getByTestId('paid-toggle'))
     const cpu = screen.getByLabelText(/CPU %/) as HTMLInputElement
     fireEvent.change(cpu, { target: { value: '200' } })
@@ -112,9 +123,11 @@ describe('WorkloadsPage paid builder (Phase 7)', () => {
     const create = screen.getByRole('button', { name: /Create paid/ }) as HTMLButtonElement
     expect(create.disabled).toBe(false)
   })
+})
 
+describe('WorkloadListPage paid badges (Phase 7)', () => {
   it('badges paid workloads with price, renewal and past-due warning', async () => {
-    stubCatalogues()
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404, json: async () => ({}) }) as Response))
     const active = {
       id: 'w1', name: 'dedicated-1', kind: 'container', cpu_percent: 100, ram_mb: 1024, disk_mb: 10240,
       state: 'running', driver: 'mock', provider_id: 'mock-1', created_at: '',
@@ -124,7 +137,7 @@ describe('WorkloadsPage paid builder (Phase 7)', () => {
       ...active, id: 'w2', name: 'dedicated-2', state: 'stopped',
       billing_state: 'past_due', past_due_since: '2026-12-04T00:00:00Z',
     } as Workload
-    render(<WorkloadsPage workloads={[active, pastDue]} refresh={() => {}} suspended={false} balances={{ funds: 0 }} />)
+    renderPage(<WorkloadListPage />, { app: { ...baseApp(), workloads: [active, pastDue], pool: POOL } })
     const badges = await screen.findAllByTestId('paid-badge')
     expect(badges.length).toBe(2)
     const billings = screen.getAllByTestId('paid-billing')

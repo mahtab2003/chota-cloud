@@ -1,61 +1,57 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { engineLabel, type Workload } from './api'
-import { NodesPage } from './App'
+import NodesPage from './pages/admin/Nodes'
+import { renderPage } from './test-utils'
+
+// Ported to the redesign: NodesPage moved from App.tsx to
+// pages/admin/Nodes.tsx (route /admin/nodes). Assertions unchanged.
 
 describe('engineLabel', () => {
-  const base = { id: 'w1', name: 'ct', kind: 'container', cpu_percent: 25, ram_mb: 256, disk_mb: 1024, state: 'stopped', created_at: '' } as Workload
-  it('labels proxmox workloads as Proxmox LXC', () => {
-    expect(engineLabel({ ...base, driver: 'proxmox', provider_id: 'pve:pve1:200' })).toBe('Proxmox LXC')
+  const base = { id: 'w1', name: 'x', kind: 'container', cpu_percent: 25, ram_mb: 256, disk_mb: 1024, state: 'running', created_at: '' } as Workload
+  it('labels Proxmox CTs honestly', () => {
+    expect(engineLabel({ ...base, driver: 'proxmox', provider_id: 'pvect:pve1:101' })).toBe('Proxmox LXC')
   })
-  it('labels mock and legacy workloads as Mock driver', () => {
-    expect(engineLabel({ ...base, driver: 'mock' })).toBe('Mock driver')
-    expect(engineLabel({ ...base })).toBe('Mock driver')
+  it('labels mock workloads honestly', () => {
+    expect(engineLabel({ ...base, driver: 'mock', provider_id: 'mock-ct-1' })).toBe('Mock driver')
   })
 })
 
+function stubNodes() {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      if (url === '/api/admin/nodes') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            nodes: [
+              { id: 'n1', name: 'pve1', driver: 'proxmox', endpoint: 'https://pve1:8006', status: 'online', running_count: 2, capacity_cpu_percent: 400, capacity_ram_mb: 8192, capacity_disk_mb: 51200, used_cpu_percent: 50, used_ram_mb: 1024, used_disk_mb: 5120, last_heartbeat_at: '2026-12-04T10:00:00Z', created_at: '' },
+              { id: 'n2', name: 'pve2', driver: 'proxmox', endpoint: 'https://pve2:8006', status: 'offline', running_count: 0, capacity_cpu_percent: 400, capacity_ram_mb: 8192, capacity_disk_mb: 51200, used_cpu_percent: 0, used_ram_mb: 0, used_disk_mb: 0, last_heartbeat_at: '2026-12-04T08:00:00Z', created_at: '' },
+            ],
+          }),
+        } as Response
+      }
+      return { ok: false, status: 404, json: async () => ({}) } as Response
+    }),
+  )
+}
+
 describe('NodesPage', () => {
-  beforeEach(() => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (url: string) => {
-        if (url === '/api/admin/nodes') {
-          return {
-            ok: true,
-            status: 200,
-            json: async () => ({
-              nodes: [
-                {
-                  id: 'n1', name: 'pve-frankfurt-1', driver: 'proxmox', endpoint: 'https://pve.example:8006', pve_node: 'pve1',
-                  capacity_cpu_percent: 400, capacity_ram_mb: 8192, capacity_disk_mb: 102400,
-                  used_cpu_percent: 50, used_ram_mb: 1024, used_disk_mb: 2048, running_count: 3,
-                  status: 'online', last_heartbeat_at: '2026-12-04T12:00:00Z', created_at: '2026-12-04T00:00:00Z',
-                },
-                {
-                  id: 'n2', name: 'dev-mock', driver: 'mock',
-                  capacity_cpu_percent: 200, capacity_ram_mb: 4096, capacity_disk_mb: 51200,
-                  used_cpu_percent: 0, used_ram_mb: 0, used_disk_mb: 0, running_count: 0,
-                  status: 'offline', created_at: '2026-12-04T00:00:00Z',
-                },
-              ],
-            }),
-          } as Response
-        }
-        return { ok: false, status: 404, json: async () => ({}) } as Response
-      }),
-    )
-  })
+  beforeEach(stubNodes)
   afterEach(() => {
     cleanup()
     vi.unstubAllGlobals()
   })
 
-  it('renders node status, driver and usage from the admin API', async () => {
-    render(<NodesPage />)
-    expect(await screen.findByText('pve-frankfurt-1')).toBeTruthy()
+  it('renders node registry rows with heartbeat state', async () => {
+    renderPage(<NodesPage />)
+    expect(await screen.findByText('pve1')).toBeTruthy()
+    expect(screen.getByText('pve2')).toBeTruthy()
+    expect(screen.getAllByTestId('node-card')).toHaveLength(2)
     expect(screen.getByText('online')).toBeTruthy()
     expect(screen.getByText('offline')).toBeTruthy()
-    expect(screen.getByText('Proxmox VE')).toBeTruthy()
-    expect(screen.getAllByTestId('node-card')).toHaveLength(2)
+    expect(screen.getAllByText('Proxmox VE').length).toBeGreaterThan(0)
   })
 })

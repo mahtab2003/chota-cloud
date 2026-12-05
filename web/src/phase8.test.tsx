@@ -1,12 +1,24 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import type { Account, TicketInfo } from './api'
-import { AdminPage, LegalPage, StandingPage, StatusPage, TicketsPage, TicketThread } from './App'
+import { AppContext } from './app/AppContext'
+import { ToastProvider } from './app/Toasts'
+import AdminAuditPage from './pages/admin/Audit'
+import AdminConsolePage from './pages/admin/Console'
+import LegalPage from './pages/Legal'
+import StandingPage from './pages/Standing'
+import StatusPage from './pages/Status'
+import TicketCreatePage from './pages/tickets/Create'
+import TicketDetailPage from './pages/tickets/Detail'
+import TicketThread from './pages/tickets/Thread'
+import TicketsListPage from './pages/tickets/List'
+import { baseApp, renderPage } from './test-utils'
 
-// Phase 8 panel tests: tickets (list, unread badge, create, thread),
-// the Standing-page appeal button, the admin console (overview,
-// grants, audit viewer), the public status page and the legal pages.
-// All API calls are stubbed — the Go suite covers the real logic.
+// Phase 8 panel tests, ported to the redesign: tickets are three
+// routes (list / new / :id), the appeal flow navigates from Standing
+// to the preselected create page, the audit viewer is its own page
+// (/admin/audit), and grant confirmations arrive as toasts.
 
 afterEach(() => {
   cleanup()
@@ -25,8 +37,8 @@ const TICKET: TicketInfo = {
   created_at: '2026-12-04T00:00:00Z', updated_at: '2026-12-04T01:00:00Z',
 }
 
-describe('TicketsPage (Phase 8)', () => {
-  it('lists tickets with unread badges and creates a ticket', async () => {
+describe('Tickets routes (Phase 8)', () => {
+  it('lists tickets with unread badges, creates one, and lands on its thread', async () => {
     const calls: { url: string; method?: string; body?: string }[] = []
     let created = false
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -40,12 +52,25 @@ describe('TicketsPage (Phase 8)', () => {
       return { ok: false, status: 404, json: async () => ({}) } as Response
     }))
 
-    render(<TicketsPage account={USER} refresh={() => {}} />)
+    render(
+      <AppContext.Provider value={baseApp({ account: USER })}>
+        <ToastProvider>
+          <MemoryRouter initialEntries={['/tickets']}>
+            <Routes>
+              <Route path="/tickets" element={<TicketsListPage />} />
+              <Route path="/tickets/new" element={<TicketCreatePage />} />
+              <Route path="/tickets/:id" element={<TicketDetailPage />} />
+            </Routes>
+          </MemoryRouter>
+        </ToastProvider>
+      </AppContext.Provider>,
+    )
     const page = await screen.findByTestId('tickets-page')
     expect(page.textContent).toContain('Container will not start')
     expect(page.textContent).toContain('1 new')
 
-    fireEvent.change(screen.getByLabelText(/Subject/), { target: { value: 'New problem' } })
+    fireEvent.click(screen.getByRole('link', { name: 'New ticket' }))
+    fireEvent.change(await screen.findByLabelText(/Subject/), { target: { value: 'New problem' } })
     fireEvent.change(screen.getByLabelText(/Message/), { target: { value: 'It broke again' } })
     fireEvent.click(screen.getByRole('button', { name: 'Open ticket' }))
 
@@ -54,8 +79,9 @@ describe('TicketsPage (Phase 8)', () => {
       expect(post).toBeTruthy()
       expect(JSON.parse(post!.body!).subject).toBe('New problem')
     })
-    // The new ticket's thread opens automatically.
+    // Creating navigates to the new ticket's thread page.
     expect(await screen.findByTestId('ticket-thread')).toBeTruthy()
+    expect(screen.getByText('It broke again')).toBeTruthy()
   })
 })
 
@@ -79,7 +105,7 @@ describe('TicketThread (Phase 8)', () => {
 
   it('renders the thread; users get no Resolve button', async () => {
     stubThread()
-    render(<TicketThread ticketId="t1" isAdmin={false} />)
+    renderPage(<TicketThread ticketId="t1" isAdmin={false} />, { app: { account: USER } })
     const thread = await screen.findByTestId('ticket-thread')
     expect(thread.textContent).toContain('It stays in creating.')
     expect(thread.textContent).toContain('We are looking into it.')
@@ -90,7 +116,7 @@ describe('TicketThread (Phase 8)', () => {
 
   it('staff see Resolve and can resolve', async () => {
     stubThread()
-    render(<TicketThread ticketId="t1" isAdmin />)
+    renderPage(<TicketThread ticketId="t1" isAdmin />, { app: { account: { ...USER, role: 'admin' } } })
     await screen.findByTestId('ticket-thread')
     fireEvent.click(screen.getByRole('button', { name: 'Resolve' }))
     await waitFor(() => expect(screen.getByTestId('ticket-thread')).toBeTruthy())
@@ -98,10 +124,10 @@ describe('TicketThread (Phase 8)', () => {
 })
 
 describe('StandingPage appeal (Phase 8)', () => {
-  it('files a linked appeal ticket and navigates to Tickets', async () => {
-    const calls: { url: string; body?: string }[] = []
+  it('navigates to the preselected appeal form and files the linked ticket', async () => {
+    const calls: { url: string; method?: string; body?: string }[] = []
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-      calls.push({ url, body: init?.body as string })
+      calls.push({ url, method: init?.method, body: init?.body as string })
       if (url === '/api/standing') {
         return json({
           standing: [{ id: 7, kind: 'suspension', reason: 'level 1: limit probing', created_at: '2026-12-04T00:00:00Z' }],
@@ -109,20 +135,42 @@ describe('StandingPage appeal (Phase 8)', () => {
         })
       }
       if (url === '/api/tickets' && init?.method === 'POST') return json({ ...TICKET, id: 't9', category: 'suspension_appeal', standing_entry_id: 7 })
+      if (url === '/api/tickets/t9') return json({ ticket: { ...TICKET, id: 't9', category: 'suspension_appeal' }, messages: [] })
       return { ok: false, status: 404, json: async () => ({}) } as Response
     }))
-    const go = vi.fn()
-    render(<StandingPage account={USER} go={go} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Appeal this entry' }))
-    await waitFor(() => expect(go).toHaveBeenCalledWith('tickets'))
-    const post = calls.find((c) => c.url === '/api/tickets')
-    const body = JSON.parse(post!.body!)
-    expect(body.category).toBe('suspension_appeal')
-    expect(body.standing_entry_id).toBe(7)
+    render(
+      <AppContext.Provider value={baseApp({ account: USER })}>
+        <ToastProvider>
+          <MemoryRouter initialEntries={['/standing']}>
+            <Routes>
+              <Route path="/standing" element={<StandingPage />} />
+              <Route path="/tickets/new" element={<TicketCreatePage />} />
+              <Route path="/tickets/:id" element={<TicketDetailPage />} />
+            </Routes>
+          </MemoryRouter>
+        </ToastProvider>
+      </AppContext.Provider>,
+    )
+    fireEvent.click(await screen.findByRole('link', { name: 'Appeal this entry' }))
+    // The create page arrives preselected: appeal category + the entry.
+    const category = (await screen.findByLabelText(/Category/)) as HTMLSelectElement
+    expect(category.value).toBe('suspension_appeal')
+    const entry = screen.getByLabelText(/Standing entry/) as HTMLSelectElement
+    expect(entry.value).toBe('7')
+    fireEvent.change(screen.getByLabelText(/Subject/), { target: { value: 'Please review' } })
+    fireEvent.change(screen.getByLabelText(/Message/), { target: { value: 'I was testing limits by accident.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Open ticket' }))
+    await waitFor(() => {
+      const post = calls.find((c) => c.url === '/api/tickets' && c.method === 'POST')
+      expect(post).toBeTruthy()
+      const body = JSON.parse(post!.body!)
+      expect(body.category).toBe('suspension_appeal')
+      expect(body.standing_entry_id).toBe(7)
+    })
   })
 })
 
-describe('AdminPage (Phase 8)', () => {
+describe('AdminConsolePage (Phase 8)', () => {
   const STATS = {
     accounts: 3, admins: 1, suspended_accounts: 1, open_tickets: 2,
     workloads_by_kind: { game: 1, container: 2, vm: 0 }, workloads_by_state: { running: 2, stopped: 1 },
@@ -148,7 +196,7 @@ describe('AdminPage (Phase 8)', () => {
 
   it('renders stats and account rows with pool + balances', async () => {
     stubAdmin([])
-    render(<AdminPage />)
+    renderPage(<AdminConsolePage />)
     const page = await screen.findByTestId('admin-page')
     expect(page.textContent).toContain('ticketuser')
     expect(page.textContent).toContain('50/150% CPU')
@@ -159,7 +207,7 @@ describe('AdminPage (Phase 8)', () => {
   it('posts a grant from the Grants tab', async () => {
     const calls: { url: string; body?: string }[] = []
     stubAdmin(calls)
-    render(<AdminPage />)
+    renderPage(<AdminConsolePage />)
     await screen.findByTestId('admin-page')
     fireEvent.click(screen.getByRole('tab', { name: 'Grants' }))
     fireEvent.change(screen.getByLabelText(/Username/), { target: { value: 'ticketuser' } })
@@ -175,12 +223,17 @@ describe('AdminPage (Phase 8)', () => {
     })
     expect(await screen.findByText(/Granted 500 tokens to ticketuser/)).toBeTruthy()
   })
+})
 
+describe('AdminAuditPage (Phase 8)', () => {
   it('loads the audit viewer with joined usernames', async () => {
-    stubAdmin([])
-    render(<AdminPage />)
-    await screen.findByTestId('admin-page')
-    fireEvent.click(screen.getByRole('tab', { name: 'Audit log' }))
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.startsWith('/api/admin/audit')) {
+        return json({ audit: [{ id: 3, account_id: 'u1', username: 'ticketuser', actor_id: 'a1', action: 'ticket.created', detail: 'general: hi', created_at: '2026-12-04T00:00:00Z' }] })
+      }
+      return { ok: false, status: 404, json: async () => ({}) } as Response
+    }))
+    renderPage(<AdminAuditPage />)
     expect(await screen.findByText('ticket.created')).toBeTruthy()
     expect(screen.getAllByText('ticketuser').length).toBeGreaterThan(0)
   })
@@ -194,7 +247,7 @@ describe('StatusPage + LegalPage (Phase 8)', () => {
       }
       return { ok: false, status: 404, json: async () => ({}) } as Response
     }))
-    render(<StatusPage />)
+    renderPage(<StatusPage />)
     const page = await screen.findByTestId('status-page')
     expect(page.textContent).toContain('Operational')
     expect(page.textContent).toContain('1/2')
@@ -202,7 +255,7 @@ describe('StatusPage + LegalPage (Phase 8)', () => {
   })
 
   it('terms state the implemented figures and carry the template note', () => {
-    render(<LegalPage doc="terms" />)
+    renderPage(<LegalPage doc="terms" />)
     const page = screen.getByTestId('legal-terms')
     expect(page.textContent).toContain('Template text')
     expect(page.textContent).toContain('1 core CPU (100%), 1 GB RAM and 10 GB disk')

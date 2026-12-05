@@ -1,11 +1,15 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Account, ClaimCentreState, MembershipStatus, StoreItem } from './api'
-import { Banners, ClaimsPage, MembershipPage, StorePage } from './App'
+import Banners from './components/Banners'
+import ClaimsPage from './pages/Claims'
+import MembershipPage from './pages/Membership'
+import StorePage from './pages/Store'
+import { renderPage } from './test-utils'
 
-// Phase 6 panel tests: membership purchase flow, store escalating
-// prices + caps, claim centre states, banner slot filtering. All
-// API calls are stubbed — the Go suite covers the real logic.
+// Phase 6 panel tests, ported to the redesign: membership, store and
+// claims are individual routes; action results now arrive as toasts
+// (role=status) instead of inline text — same messages, new surface.
 
 afterEach(() => {
   cleanup()
@@ -37,7 +41,7 @@ describe('MembershipPage (Phase 6)', () => {
       }
       return { ok: false, status: 404, json: async () => ({}) } as Response
     }))
-    render(<MembershipPage refresh={() => {}} />)
+    renderPage(<MembershipPage />)
     expect(await screen.findByTestId('membership-current')).toBeTruthy()
     expect(screen.getByTestId('membership-current').textContent).toContain('Current plan — free')
     expect(screen.getByTestId('tier-plus').textContent).toContain('15 tokens')
@@ -60,7 +64,7 @@ describe('MembershipPage (Phase 6)', () => {
       }
       return { ok: false, status: 404, json: async () => ({}) } as Response
     }))
-    render(<MembershipPage refresh={() => {}} />)
+    renderPage(<MembershipPage />)
     await screen.findByTestId('membership-current')
     const buttons = screen.getAllByRole('button', { name: 'Pay cash (fake provider)' })
     fireEvent.click(buttons[0])
@@ -96,7 +100,7 @@ describe('StorePage (Phase 6)', () => {
       }
       return { ok: false, status: 404, json: async () => ({}) } as Response
     }))
-    render(<StorePage refresh={() => {}} />)
+    renderPage(<StorePage />)
     const cpu = await screen.findByTestId('store-cpu-50')
     expect(cpu.textContent).toContain('next purchase')
     expect(cpu.textContent).toContain('83 credits')
@@ -124,7 +128,7 @@ describe('ClaimsPage (Phase 6)', () => {
       }
       return { ok: false, status: 404, json: async () => ({}) } as Response
     }))
-    render(<ClaimsPage account={ACCOUNT} refresh={() => {}} />)
+    renderPage(<ClaimsPage />, { app: { account: ACCOUNT } })
     const daily = await screen.findByTestId('claim-daily')
     expect(daily.textContent).toContain('Not claimed yet today')
     fireEvent.click(screen.getByRole('button', { name: 'Claim 1 token' }))
@@ -137,7 +141,7 @@ describe('ClaimsPage (Phase 6)', () => {
       if (url === '/api/claims') return json(centre(false))
       return { ok: false, status: 404, json: async () => ({}) } as Response
     }))
-    render(<ClaimsPage account={ACCOUNT} refresh={() => {}} />)
+    renderPage(<ClaimsPage />, { app: { account: ACCOUNT } })
     const boost = await screen.findByTestId('claim-boost')
     expect(boost.textContent).toContain('500')
     expect(boost.textContent).toContain('14 days')

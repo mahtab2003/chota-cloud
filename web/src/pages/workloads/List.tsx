@@ -5,7 +5,7 @@ import { api, engineLabel, formatRuntime, type Workload } from '../../api'
 import { useApp } from '../../app/AppContext'
 import { useToast } from '../../app/Toasts'
 import { EmptyState, PageHeader, SkeletonRows, StateBadge, eur, fmtDate } from '../../app/ui'
-import { PaginationControls, usePagination } from '../../app/pagination'
+import { PaginationControls, useServerPagination } from '../../app/pagination'
 import Banners from '../../components/Banners'
 
 type SortKey = 'name' | 'created' | 'size'
@@ -97,7 +97,26 @@ export default function WorkloadListPage() {
     return [...rows].sort((a, b) => by[sortKey](a, b) * sortDir)
   }, [workloads, query, kind, stateFilter, sortKey, sortDir])
 
-  const pager = usePagination(filtered, 10)
+  // Pagination is server-side (GET /api/workloads?page=&page_size=,
+  // total drives the controls) for the plain list. Search / kind /
+  // state filters and non-default sorts are panel-side concepts the
+  // list endpoint does not take, so with any of them active the
+  // page pages locally over the full list the shell already holds.
+  const clientMode = query.trim() !== '' || kind !== 'all' || stateFilter !== '' || sortKey !== 'created' || sortDir !== -1
+  const pager = useServerPagination<Workload>(
+    async (page, pageSize) => {
+      if (clientMode) {
+        return {
+          items: filtered.slice((page - 1) * pageSize, page * pageSize),
+          total: filtered.length,
+        }
+      }
+      const r = await api.workloadsPaged(page, pageSize)
+      return { items: r.items, total: r.total }
+    },
+    [clientMode, query, kind, stateFilter, sortKey, sortDir, workloads],
+    10,
+  )
 
   const toggleSort = (k: SortKey) => {
     if (sortKey === k) setSortDir((d) => (d === 1 ? -1 : 1))
@@ -192,7 +211,7 @@ export default function WorkloadListPage() {
               ))}
             </select>
           </div>
-          {filtered.length === 0 ? (
+          {pager.total === 0 ? (
             <EmptyState
               icon={Search}
               title="Nothing matches"
@@ -304,10 +323,10 @@ export default function WorkloadListPage() {
           )}
           <PaginationControls {...pager} />
           <p className="sub">
-            {filtered.length} of {workloads.length} workload(s). Open a workload for backups, snapshots, logs and
+            {pager.total} of {workloads.length} workload(s). Open a workload for backups, snapshots, logs and
             full details. Need another?{' '}
             <a
-              href="#/workloads/new"
+              href="/workloads/new"
               onClick={(e) => {
                 e.preventDefault()
                 navigate('/workloads/new')

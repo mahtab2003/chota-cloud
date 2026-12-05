@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Clock3, Coins, CreditCard, Gem } from 'lucide-react'
-import { api, formatRuntime, type LedgerEntry, type MembershipStatus, type MoneyConfig, type PaymentInfo } from '../api'
+import { api, formatRuntime, type ConvertInfo, type LedgerEntry, type MembershipStatus, type MoneyConfig, type PaymentInfo } from '../api'
 import { useApp } from '../app/AppContext'
 import { useToast } from '../app/Toasts'
 import { LoadingState, PageHeader, Stat, eur, fmtDateTime } from '../app/ui'
-import { PaginationControls, usePagination } from '../app/pagination'
+import { PaginationControls, usePagination, useServerPagination } from '../app/pagination'
+
+const newConvertKey = () => `web-convert-${Date.now()}-${Math.random().toString(36).slice(2)}`
 
 /** Wallet (redesign): balances, Funds top-up with payment history,
  * the membership summary, the Runtime top-up, and the append-only
@@ -14,31 +16,70 @@ import { PaginationControls, usePagination } from '../app/pagination'
 export default function WalletPage() {
   const { runtime, refresh } = useApp()
   const { toast } = useToast()
-  const [data, setData] = useState<{ balances: Record<string, number>; entries: LedgerEntry[] } | null>(null)
+  const [balances, setBalances] = useState<Record<string, number> | null>(null)
   const [membership, setMembership] = useState<MembershipStatus | null>(null)
   const [topTokens, setTopTokens] = useState(1)
   const [money, setMoney] = useState<MoneyConfig | null>(null)
   const [payments, setPayments] = useState<PaymentInfo[]>([])
   const [busy, setBusy] = useState(false)
+  // Conversion (hardening): tokens -> credits at the API's ratio.
+  const [conv, setConv] = useState<ConvertInfo | null>(null)
+  const [convTokens, setConvTokens] = useState(50)
+  const [convKey, setConvKey] = useState(newConvertKey)
+  const [convNote, setConvNote] = useState('')
 
   const loadPayments = useCallback(() => {
     api.payments().then((r) => setPayments(r.payments)).catch(() => {})
   }, [])
-  const loadWallet = useCallback(() => {
-    api.wallet().then(setData).catch(() => {})
+  // Ledger: server-side pagination — balances ride along per page.
+  const ledgerPager = useServerPagination<LedgerEntry>(async (page, pageSize) => {
+    const r = await api.walletPaged(page, pageSize)
+    setBalances(r.balances)
+    return { items: r.entries, total: r.total }
+  }, [])
+  const loadWallet = useCallback(() => ledgerPager.reload(), [ledgerPager.reload])
+  const loadConv = useCallback(() => {
+    api.convertInfo().then(setConv).catch(() => {})
   }, [])
   useEffect(() => {
-    loadWallet()
     api.membership().then(setMembership).catch(() => {})
     api.money().then(setMoney).catch(() => {})
     loadPayments()
-  }, [loadWallet, loadPayments])
+    loadConv()
+  }, [loadPayments, loadConv])
 
-  const ledgerPager = usePagination(data?.entries ?? [], 10)
   const paymentsPager = usePagination(payments, 10)
 
-  if (!data) return <LoadingState label="Loading wallet…" />
+  if (!balances) return <LoadingState label="Loading wallet…" />
+  const data = { balances, entries: ledgerPager.pageItems }
   const packs = money?.topup_packs_cents ?? [100, 500, 1000]
+
+  const convert = async () => {
+    setBusy(true)
+    try {
+      const r = await api.convert(convTokens, convKey)
+      setConvNote(
+        r.replayed
+          ? `That conversion was already applied — ${r.tokens_spent} tokens became ${r.credits_gained} credits earlier (no double conversion).`
+          : `Converted ${r.tokens_spent} tokens into ${r.credits_gained} credits at ${r.ratio}:1.`,
+      )
+      toast(
+        r.replayed
+          ? 'Conversion already applied earlier — not converted twice.'
+          : `Converted ${r.tokens_spent} tokens into ${r.credits_gained} credits.`,
+      )
+      // A fresh key for the next attempt: the used key now names a
+      // completed conversion and would only replay.
+      setConvKey(newConvertKey())
+      loadWallet()
+      loadConv()
+      await refresh()
+    } catch (ex) {
+      toast(ex instanceof Error ? ex.message : 'conversion failed', 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const topUp = async (cents: number) => {
     setBusy(true)
@@ -220,6 +261,52 @@ export default function WalletPage() {
         </div>
       )}
 
+      {conv && (
+        <div className="card" data-testid="convert-card">
+          <div className="card-head">
+            <div className="ch-main">
+              <h3>Convert Tokens to Credits</h3>
+              <p className="sub">
+                The platform converts Tokens into Credits at <b>{conv.ratio}:1</b> ({conv.ratio} tokens buy 1
+                credit), in whole multiples of {conv.ratio} only. You hold {conv.tokens_balance} tokens, so at most{' '}
+                {conv.max_convertible_tokens} tokens can convert ({Math.floor(conv.max_convertible_tokens / conv.ratio)}{' '}
+                credits). Conversion is one-way.
+              </p>
+            </div>
+          </div>
+          <div className="row-actions">
+            <input
+              className="input"
+              type="number"
+              min={conv.ratio}
+              step={conv.ratio}
+              style={{ maxWidth: 130 }}
+              value={convTokens}
+              onChange={(e) => setConvTokens(Number(e.target.value))}
+              aria-label="Tokens to convert"
+            />
+            <span className="sub" data-testid="convert-preview">
+              {convTokens > 0 && convTokens % conv.ratio === 0
+                ? `${convTokens} tokens convert to ${convTokens / conv.ratio} credits`
+                : `Enter a multiple of ${conv.ratio} tokens`}
+            </span>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy || convTokens < conv.ratio || convTokens % conv.ratio !== 0 || convTokens > conv.max_convertible_tokens}
+              onClick={convert}
+            >
+              Convert tokens
+            </button>
+          </div>
+          {convNote && (
+            <p className="sub" style={{ marginTop: 10 }} data-testid="convert-result">
+              {convNote}
+            </p>
+          )}
+        </div>
+      )}
+
       <div className="card">
         <div className="card-head">
           <div className="ch-main">
@@ -227,7 +314,7 @@ export default function WalletPage() {
             <p className="sub">Append-only — every credit and debit, in order.</p>
           </div>
         </div>
-        {data.entries.length === 0 ? (
+        {ledgerPager.total === 0 ? (
           <p className="sub">
             No entries yet. Credits and Tokens are earned via Discord and sponsored links in the Claim Centre; admins
             can grant in dev.

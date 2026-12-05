@@ -1,29 +1,36 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Plus, Ticket } from 'lucide-react'
 import { api, type TicketInfo } from '../../api'
-import { EmptyState, ErrorState, PageHeader, SkeletonRows, fmtDateTime } from '../../app/ui'
-import { PaginationControls, usePagination } from '../../app/pagination'
+import { EmptyState, PageHeader, SkeletonRows, fmtDateTime } from '../../app/ui'
+import { PaginationControls, useServerPagination } from '../../app/pagination'
 import { TicketStatusBadge, categoryLabel } from './shared'
 
-/** Tickets list (redesign): its own page — header + create action,
- * status filter, paginated table/cards, unread badges. The thread
- * itself lives on /tickets/:id. */
+/** Tickets list: header + create action, status filter, paginated
+ * table/cards, unread badges. The thread itself lives on
+ * /tickets/:id. Pagination is server-side (GET /api/tickets?page=);
+ * the status chips filter client-side, so with a chip selected the
+ * full list is fetched once and paged locally over the filtered
+ * set — the API's ticket list has no status parameter. */
 export default function TicketListPage() {
-  const [tickets, setTickets] = useState<TicketInfo[] | null>(null)
-  const [err, setErr] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
-  const load = useCallback(() => {
-    setErr('')
-    api
-      .tickets()
-      .then((r) => setTickets(r.tickets))
-      .catch((ex) => setErr(ex instanceof Error ? ex.message : 'failed to load tickets'))
-  }, [])
-  useEffect(load, [load])
-
-  const filtered = (tickets ?? []).filter((t) => !statusFilter || t.status === statusFilter)
-  const pager = usePagination(filtered, 10)
+  const pager = useServerPagination<TicketInfo>(
+    async (page, pageSize) => {
+      if (!statusFilter) {
+        const r = await api.ticketsPaged(page, pageSize)
+        return { items: r.items, total: r.total }
+      }
+      const all = await api.tickets()
+      const filtered = all.tickets.filter((t) => t.status === statusFilter)
+      return {
+        items: filtered.slice((page - 1) * pageSize, page * pageSize),
+        total: filtered.length,
+      }
+    },
+    [statusFilter],
+  )
+  const tickets = pager.pageItems
+  const loading = pager.loading && tickets.length === 0 && pager.total === 0
 
   return (
     <div data-testid="tickets-page">
@@ -36,11 +43,9 @@ export default function TicketListPage() {
           </Link>
         }
       />
-      {err ? (
-        <ErrorState message={err} onRetry={load} />
-      ) : tickets === null ? (
+      {loading ? (
         <SkeletonRows rows={4} />
-      ) : tickets.length === 0 ? (
+      ) : pager.total === 0 && !statusFilter ? (
         <EmptyState
           icon={Ticket}
           title="No tickets yet"
@@ -66,7 +71,7 @@ export default function TicketListPage() {
               </button>
             ))}
           </div>
-          {filtered.length === 0 ? (
+          {pager.total === 0 ? (
             <EmptyState icon={Ticket} title="Nothing in this state" text="No tickets match the selected status filter." />
           ) : (
             <>
@@ -77,12 +82,13 @@ export default function TicketListPage() {
                       <th>Subject</th>
                       <th>Category</th>
                       <th>Status</th>
+                      <th>Priority</th>
                       <th>Messages</th>
                       <th>Updated</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {pager.pageItems.map((t) => (
+                    {tickets.map((t) => (
                       <tr key={t.id}>
                         <td data-label="Subject" className="cell-main">
                           <Link className="row-link" to={`/tickets/${t.id}`}>
@@ -98,6 +104,7 @@ export default function TicketListPage() {
                         <td data-label="Status">
                           <TicketStatusBadge status={t.status} />
                         </td>
+                        <td data-label="Priority">{t.priority ?? 'normal'}</td>
                         <td data-label="Messages">{t.message_count}</td>
                         <td data-label="Updated">{fmtDateTime(t.updated_at)}</td>
                       </tr>

@@ -1,28 +1,49 @@
 import { useCallback, useEffect, useState } from 'react'
-import { CalendarCheck2, Link2, Rocket, UserPlus } from 'lucide-react'
-import { api, type ClaimCentreState } from '../api'
+import { CalendarCheck2, ExternalLink, Link2, Rocket, UserPlus } from 'lucide-react'
+import { api, type Claim, type ClaimCentreState, type LinkProviderInfo, type MintedLink } from '../api'
 import { useApp } from '../app/AppContext'
 import { useToast } from '../app/Toasts'
 import { LoadingState, PageHeader, fmtDateTime } from '../app/ui'
-import { PaginationControls, usePagination } from '../app/pagination'
+import { PaginationControls, useServerPagination } from '../app/pagination'
 
-/** Claim Centre (redesign): daily claim, sponsored links, Discord
- * boost explainer, invites — and the recent-claims history
- * (paginated). No surveys — ever; that is a product rule, and the
- * copy here says so. */
+/** Claim Centre: daily claim, sponsored links, Discord boost
+ * explainer, invites — and the recent-claims history
+ * (server-paginated). Sponsored links are minted on the spot
+ * (hardening): the offers list shows each provider's effective
+ * payout and daily cap, and a link exists only after "Generate
+ * link" mints a fresh single-use one — nothing is pre-generated.
+ * No surveys — ever; that is a product rule, and the copy says so. */
 export default function ClaimsPage() {
   const { account, refresh } = useApp()
   const { toast } = useToast()
   const [st, setSt] = useState<ClaimCentreState | null>(null)
-  const [link, setLink] = useState<{ token: string; url: string; provider: string; reward_tokens: number } | null>(null)
+  const [offers, setOffers] = useState<LinkProviderInfo[]>([])
+  const [minted, setMinted] = useState<MintedLink | null>(null)
   const [inviteName, setInviteName] = useState('')
   const [busy, setBusy] = useState(false)
-  const load = useCallback(() => {
-    api.claims().then(setSt).catch(() => {})
+  const [, setTick] = useState(0)
+
+  // Claims history: server-paginated; the full centre state rides
+  // along in the same response (`state`).
+  const claimsPager = useServerPagination<Claim>(async (page, pageSize) => {
+    const r = await api.claimsPaged(page, pageSize)
+    setSt(r.state)
+    return { items: r.claims, total: r.total }
   }, [])
-  useEffect(load, [load])
-  const claimsPager = usePagination(st?.claims ?? [], 10)
+  const load = useCallback(() => claimsPager.reload(), [claimsPager.reload])
+  useEffect(() => {
+    api.claimOffers().then((r) => setOffers(r.offers)).catch(() => {})
+  }, [])
+
+  // Expiry countdown for a minted link.
+  useEffect(() => {
+    if (!minted) return
+    const t = setInterval(() => setTick((x) => x + 1), 1000)
+    return () => clearInterval(t)
+  }, [minted])
+
   if (!st || !account) return <LoadingState label="Loading claim centre…" />
+  const mintSecondsLeft = minted ? Math.max(0, Math.floor((new Date(minted.expires_at).getTime() - Date.now()) / 1000)) : 0
 
   return (
     <>
@@ -76,60 +97,74 @@ export default function ClaimsPage() {
             <div className="ch-main">
               <h3>
                 <Link2 size={17} className="icon-inline" aria-hidden="true" />
-                Sponsored links — 1 token each
+                Sponsored links
               </h3>
               <p className="sub">
-                {st.links_today} of {st.links_cap} completed today ({st.links_cap - st.links_today} left). Each link
-                issues a single-use verification token; the token pays once, after a real visit — replayed, expired or
-                forged tokens pay nothing and count as fraud signals on your standing record. (Provider: FAKE dev
-                provider until the owner connects the real link network. No surveys — ever.)
+                {st.links_today} of {st.links_cap} completed today ({st.links_cap - st.links_today} left). Links are
+                minted on the spot when you generate one — a fresh single-use link per offer, never pre-generated.
+                The token pays once, after a real visit — replayed, expired or forged tokens pay nothing and count
+                as fraud signals on your standing record. (Providers are FAKE dev providers until the owner
+                connects a real link network. No surveys — ever.)
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={busy || st.links_today >= st.links_cap}
-            onClick={async () => {
-              setBusy(true)
-              try {
-                setLink(await api.linkStart())
-                toast('Link issued — open it, wait on the page, then complete the claim.', 'info')
-              } catch (ex) {
-                toast(ex instanceof Error ? ex.message : 'could not start a link claim', 'error')
-              } finally {
-                setBusy(false)
-              }
-            }}
-          >
-            Start a sponsored link
-          </button>
-          {link && (
-            <div style={{ marginTop: 12 }}>
+          {offers.length === 0 ? (
+            <p className="sub">No sponsored-link offers are available right now.</p>
+          ) : (
+            <div data-testid="claim-offers">
+              {offers.map((o) => (
+                <div
+                  key={o.id}
+                  style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', padding: '8px 0', borderTop: '1px solid var(--border)' }}
+                >
+                  <div style={{ flex: '1 1 180px' }}>
+                    <b>{o.name}</b>
+                    <span className="sub" style={{ display: 'block' }}>
+                      Pays {o.payout_tokens} token(s) per verified visit · daily cap {o.daily_cap}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={busy || st.links_today >= st.links_cap}
+                    onClick={async () => {
+                      setBusy(true)
+                      try {
+                        const m = await api.mintLink(o.id)
+                        setMinted(m)
+                        toast('Link minted — open it in the new tab and follow the sponsor page back to claim.', 'info')
+                      } catch (ex) {
+                        toast(ex instanceof Error ? ex.message : 'could not mint a link', 'error')
+                      } finally {
+                        setBusy(false)
+                      }
+                    }}
+                  >
+                    Generate link
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          {minted && (
+            <div style={{ marginTop: 12 }} data-testid="minted-link">
               <p className="sub">
-                Destination ({link.provider}): {link.url} — pays {link.reward_tokens} token on verified completion.
+                Your link (pays {minted.reward_tokens} token on verified completion):{' '}
+                <span className="mono">{minted.url}</span>
+              </p>
+              <p className="sub">
+                {mintSecondsLeft > 0
+                  ? `Expires in ${Math.floor(mintSecondsLeft / 60)}m ${String(mintSecondsLeft % 60).padStart(2, '0')}s — mint a fresh one if it lapses.`
+                  : 'This link has expired — generate a fresh one.'}
               </p>
               <div className="row-actions" style={{ marginTop: 8 }}>
                 <button
                   type="button"
                   className="btn"
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusy(true)
-                    try {
-                      const r = await api.linkComplete(link.token)
-                      toast(`Link verified — ${r.claim.amount} token paid.`)
-                      setLink(null)
-                      load()
-                      await refresh()
-                    } catch (ex) {
-                      toast(ex instanceof Error ? ex.message : 'verification failed', 'error')
-                    } finally {
-                      setBusy(false)
-                    }
-                  }}
+                  disabled={mintSecondsLeft <= 0}
+                  onClick={() => window.open(minted.url, '_blank', 'noopener')}
                 >
-                  I visited it — complete claim
+                  <ExternalLink size={14} aria-hidden="true" /> Open link in new tab
                 </button>
               </div>
             </div>
@@ -215,7 +250,7 @@ export default function ClaimsPage() {
             <p className="sub">Every claim and reversal on this account.</p>
           </div>
         </div>
-        {st.claims.length === 0 ? (
+        {claimsPager.total === 0 ? (
           <p className="sub">No claims yet.</p>
         ) : (
           <>

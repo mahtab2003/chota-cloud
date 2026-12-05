@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { api, type TicketInfo, type TicketMessage } from '../../api'
 import { useApp } from '../../app/AppContext'
 import { useToast } from '../../app/Toasts'
@@ -21,10 +22,12 @@ export default function TicketThread({
 }) {
   const { refresh } = useApp()
   const { toast } = useToast()
+  const navigate = useNavigate()
   const [ticket, setTicket] = useState<TicketInfo | null>(null)
   const [messages, setMessages] = useState<TicketMessage[]>([])
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
 
   const load = useCallback(() => {
     api
@@ -59,12 +62,67 @@ export default function TicketThread({
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         <TicketStatusBadge status={ticket.status} />
         <span className="badge">{categoryLabel(ticket.category)}</span>
+        <span className="badge">priority: {ticket.priority ?? 'normal'}</span>
         <span className="sub">
           {ticket.owner_username && <>by {ticket.owner_username} · </>}
           opened {fmtDateTime(ticket.created_at)}
           {ticket.standing_entry_id ? <> · appeals standing entry #{ticket.standing_entry_id}</> : null}
         </span>
       </div>
+      {isAdmin && (
+        <div className="row-actions" style={{ marginTop: 10 }} data-testid="ticket-staff-tools">
+          <label className="sub" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            Priority
+            <select
+              className="select"
+              style={{ width: 'auto', minHeight: 32, padding: '3px 26px 3px 9px' }}
+              value={ticket.priority ?? 'normal'}
+              disabled={busy}
+              aria-label="Ticket priority"
+              onChange={(e) => act(() => api.ticketPriority(ticketId, e.target.value), `Priority set to ${e.target.value}.`)}
+            >
+              {['low', 'normal', 'high', 'urgent'].map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
+            </select>
+          </label>
+          {confirmDelete ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true)
+                  try {
+                    await api.adminDeleteTicket(ticketId)
+                    toast('Ticket deleted.', 'info')
+                    onChanged?.()
+                    await refresh()
+                    navigate('/tickets')
+                  } catch (ex) {
+                    toast(ex instanceof Error ? ex.message : 'delete failed', 'error')
+                    setConfirmDelete(false)
+                  } finally {
+                    setBusy(false)
+                  }
+                }}
+              >
+                Confirm delete ticket
+              </button>
+              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setConfirmDelete(false)}>
+                Cancel
+              </button>
+            </>
+          ) : (
+            <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => setConfirmDelete(true)}>
+              Delete ticket
+            </button>
+          )}
+        </div>
+      )}
       <div style={{ marginTop: 14 }}>
         {messages.map((m) => (
           <div key={m.id} className={`msg ${m.author_role === 'admin' ? 'msg-staff' : ''}`}>

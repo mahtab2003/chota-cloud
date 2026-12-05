@@ -22,6 +22,13 @@ export default function WorkloadDetailPage() {
   const [busy, setBusy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
+  const [editName, setEditName] = useState<string | null>(null)
+  const [editCpu, setEditCpu] = useState(0)
+  const [editRam, setEditRam] = useState(0)
+  const [editDisk, setEditDisk] = useState(0)
+  const [editError, setEditError] = useState('')
+  const [editBusy, setEditBusy] = useState(false)
+
   const w = workloads.find((x) => x.id === id)
   if (!pool) return <LoadingState label="Loading workload…" />
   if (!w) {
@@ -222,11 +229,91 @@ export default function WorkloadDetailPage() {
         <div className="section">
           <h4 className="section-title">Edit</h4>
           <p className="sub">
-            Lifecycle changes (start, stop, restart, delete, cancel renewal) are live above — they are the updates
-            the API supports today. Resizing a workload (CPU / RAM / disk) is not yet an API operation: the resize
-            endpoint arrives with the hardening phase, and this section is where its editor will sit. Nothing here
-            pretends to save in the meantime.
+            Rename or resize this workload (PUT /api/workloads/{w.id}). Only changed fields are sent. The API
+            re-checks the new size against your pool — an over-allocation comes back as an error here, and a
+            running workload may need to be stopped first; the driver says so plainly when it does.
           </p>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault()
+              const body: { name?: string; cpu_percent?: number; ram_mb?: number; disk_mb?: number } = {}
+              const name = (editName ?? w.name).trim()
+              if (name !== w.name) body.name = name
+              if (editCpu && editCpu !== w.cpu_percent) body.cpu_percent = editCpu
+              if (editRam && editRam !== w.ram_mb) body.ram_mb = editRam
+              if (editDisk && editDisk !== w.disk_mb) body.disk_mb = editDisk
+              if (Object.keys(body).length === 0) {
+                setEditError('Nothing changed yet — edit a field first.')
+                return
+              }
+              setEditBusy(true)
+              setEditError('')
+              try {
+                await api.updateWorkload(w.id, body)
+                toast(`${w.name} updated.`)
+                await refresh()
+              } catch (ex) {
+                setEditError(ex instanceof Error ? ex.message : 'update failed')
+              } finally {
+                setEditBusy(false)
+              }
+            }}
+          >
+            <div className="form-grid" style={{ marginTop: 12 }}>
+              <label className="field">
+                <span className="field-label">Name</span>
+                <input
+                  className="input"
+                  value={editName ?? w.name}
+                  onChange={(e) => setEditName(e.target.value)}
+                  aria-label="Workload name"
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">CPU %</span>
+                <input
+                  className="input"
+                  type="number"
+                  min={1}
+                  value={editCpu || w.cpu_percent}
+                  onChange={(e) => setEditCpu(Number(e.target.value))}
+                  aria-label="CPU percent"
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">RAM MB</span>
+                <input
+                  className="input"
+                  type="number"
+                  min={1}
+                  value={editRam || w.ram_mb}
+                  onChange={(e) => setEditRam(Number(e.target.value))}
+                  aria-label="RAM MB"
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">Disk MB</span>
+                <input
+                  className="input"
+                  type="number"
+                  min={1}
+                  value={editDisk || w.disk_mb}
+                  onChange={(e) => setEditDisk(Number(e.target.value))}
+                  aria-label="Disk MB"
+                />
+              </label>
+            </div>
+            {editError && (
+              <p className="field-error" role="alert" style={{ marginTop: 10 }}>
+                {editError}
+              </p>
+            )}
+            <div className="row-actions" style={{ marginTop: 12 }}>
+              <button className="btn btn-primary" type="submit" disabled={editBusy}>
+                Save changes
+              </button>
+            </div>
+          </form>
         </div>
       </div>
 

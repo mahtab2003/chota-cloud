@@ -4,7 +4,7 @@ import { api, type Pool, type StoreItem, type StorePurchase } from '../api'
 import { useApp } from '../app/AppContext'
 import { useToast } from '../app/Toasts'
 import { LoadingState, PageHeader, fmtDateTime } from '../app/ui'
-import { PaginationControls, usePagination } from '../app/pagination'
+import { PaginationControls, useServerPagination } from '../app/pagination'
 
 function itemIcon(it: StoreItem) {
   if (it.cpu_percent > 0) return Cpu
@@ -26,21 +26,18 @@ export default function StorePage() {
   const { refresh } = useApp()
   const { toast } = useToast()
   const [items, setItems] = useState<StoreItem[] | null>(null)
-  const [history, setHistory] = useState<StorePurchase[]>([])
   const [pool, setPoolState] = useState<Pool | null>(null)
   const [busy, setBusy] = useState(false)
-  const load = useCallback(() => {
-    api
-      .store()
-      .then((r) => {
-        setItems(r.items)
-        setHistory(r.history)
-        setPoolState(r.pool)
-      })
-      .catch(() => {})
+  // Purchase history is server-paginated; items + pool ride along.
+  const historyPager = useServerPagination<StorePurchase>(async (page, pageSize) => {
+    const r = await api.storePaged(page, pageSize)
+    setItems(r.items)
+    setPoolState(r.pool)
+    return { items: r.history, total: r.total }
   }, [])
+  const load = useCallback(() => historyPager.reload(), [historyPager.reload])
   useEffect(load, [load])
-  const historyPager = usePagination(history, 10)
+  const history = historyPager.pageItems
   if (!items) return <LoadingState label="Loading store…" />
 
   const buy = async (item: StoreItem) => {
@@ -127,7 +124,7 @@ export default function StorePage() {
             <p className="sub">Every Store purchase, with the price actually paid at that step.</p>
           </div>
         </div>
-        {history.length === 0 ? (
+        {historyPager.total === 0 ? (
           <p className="sub">No purchases yet.</p>
         ) : (
           <>

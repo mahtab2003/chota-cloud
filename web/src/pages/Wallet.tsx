@@ -154,7 +154,7 @@ export default function WalletPage() {
         </div>
         {payments.length > 0 && (
           <>
-            <div className="table-wrap table-plain" style={{ marginTop: 14 }}>
+            <div className="table-wrap table-plain tall" style={{ marginTop: 14 }}>
               <table className="table" data-testid="payments-list">
                 <thead>
                   <tr>

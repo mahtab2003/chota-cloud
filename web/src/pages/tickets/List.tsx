@@ -117,6 +117,9 @@ export default function TicketListPage() {
           )}
         </>
       )}
+      <Link to="/tickets/new" className="fab" aria-label="Open a new ticket">
+        <Plus size={20} aria-hidden="true" /> New
+      </Link>
     </div>
   )
 }

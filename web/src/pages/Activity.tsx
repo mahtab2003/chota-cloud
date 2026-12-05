@@ -29,7 +29,7 @@ export default function ActivityPage() {
           <EmptyState icon={Activity} title="No activity yet" text="Actions you take — creates, claims, purchases, tickets — will be recorded here." />
         ) : (
           <>
-            <div className="table-wrap table-plain">
+            <div className="table-wrap table-plain tall">
               <table className="table">
                 <thead>
                   <tr>

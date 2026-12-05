@@ -1,11 +1,49 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Boxes, Coins, Cpu, MemoryStick, Plus } from 'lucide-react'
-import { api } from '../api'
+import { Activity, ArrowRight, Boxes, Coins, Cpu, Gift, KeyRound, MemoryStick, Plus, Ticket, Wallet } from 'lucide-react'
+import { api, type LedgerEntry } from '../api'
 import { useApp } from '../app/AppContext'
 import { useToast } from '../app/Toasts'
 import { EmptyState, PageHeader, StateBadge, Stat, eur } from '../app/ui'
 import Banners from '../components/Banners'
+import { Donut, HBars, Sparkline, stateColor } from '../components/charts'
+
+interface FeedRow {
+  id: number
+  action: string
+  detail: string
+  created_at: string
+}
+
+function feedIcon(action: string) {
+  if (action.startsWith('workload')) return Boxes
+  if (action.startsWith('claim')) return Gift
+  if (action.startsWith('ticket')) return Ticket
+  if (action.startsWith('wallet') || action.startsWith('ledger') || action.startsWith('convert')) return Wallet
+  if (action.startsWith('auth') || action.startsWith('session')) return KeyRound
+  return Activity
+}
+
+function ago(iso: string): string {
+  const s = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000))
+  if (s < 60) return 'just now'
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`
+  return `${Math.floor(s / 86400)}d ago`
+}
+
+/** Cumulative balance series for one currency from ledger entries
+ * (entries arrive newest-first; the series walks oldest -> newest,
+ * anchored so the last point equals the current balance). */
+export function balanceSeries(entries: LedgerEntry[], currency: string, current: number): number[] {
+  const rows = entries
+    .filter((e) => e.currency === currency)
+    .slice()
+    .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+  if (rows.length === 0) return []
+  let bal = current - rows.reduce((a, e) => a + e.amount, 0)
+  return rows.map((e) => (bal += e.amount))
+}
 
 /** Dashboard (redesign): pool/balance stats, the Discord link card
  * (Phase 1 simulation — the pool effect is real), and a recent
@@ -15,9 +53,39 @@ export default function DashboardPage() {
   const { toast } = useToast()
   const [discord, setDiscord] = useState('')
   const [busy, setBusy] = useState(false)
+  const [entries, setEntries] = useState<LedgerEntry[]>([])
+  const [feed, setFeed] = useState<FeedRow[]>([])
+
+  useEffect(() => {
+    let live = true
+    ;(async () => {
+      try {
+        const w = await api.wallet()
+        if (live) setEntries(w.entries ?? [])
+      } catch {
+        /* chart is decorative — the wallet page has the real table */
+      }
+      try {
+        const a = await api.auditPaged(1, 6)
+        if (live) setFeed((a.items ?? []) as FeedRow[])
+      } catch {
+        /* feed is decorative — the activity page has the full log */
+      }
+    })()
+    return () => {
+      live = false
+    }
+  }, [])
+
   if (!account) return null
   const running = workloads.filter((w) => w.state === 'running').length
   const recent = [...workloads].slice(-5).reverse()
+  const byState = new Map<string, number>()
+  for (const w of workloads) byState.set(w.state, (byState.get(w.state) ?? 0) + 1)
+  const stateSegments = [...byState.entries()]
+    .map(([state, value]) => ({ label: state.replace(/_/g, ' '), value, color: stateColor(state) }))
+    .sort((a, b) => b.value - a.value)
+  const tokenSeries = balanceSeries(entries, 'tokens', balances.tokens ?? 0)
 
   const link = async () => {
     setBusy(true)
@@ -66,6 +134,108 @@ export default function DashboardPage() {
           value={balances.tokens ?? 0}
           sub={`Credits ${balances.credits ?? 0} · Funds ${eur(balances.funds ?? 0)}`}
         />
+      </div>
+
+      <div className="grid-2">
+        <div className="card" data-testid="dash-pool-chart">
+          <div className="card-head">
+            <div className="ch-main">
+              <h3>Pool usage</h3>
+              <p className="sub">How much of your shared pool is reserved right now.</p>
+            </div>
+          </div>
+          {pool ? (
+            <HBars
+              items={[
+                { label: 'CPU', value: pool.used_cpu_percent, max: pool.total_cpu_percent, display: `${pool.used_cpu_percent} / ${pool.total_cpu_percent}%` },
+                { label: 'Memory', value: pool.used_ram_mb, max: pool.total_ram_mb, display: `${pool.used_ram_mb} / ${pool.total_ram_mb} MB` },
+                { label: 'Disk', value: pool.used_disk_mb, max: pool.total_disk_mb, display: `${pool.used_disk_mb} / ${pool.total_disk_mb} MB` },
+              ]}
+            />
+          ) : (
+            <p className="sub">Pool data unavailable.</p>
+          )}
+        </div>
+
+        <div className="card" data-testid="dash-state-chart">
+          <div className="card-head">
+            <div className="ch-main">
+              <h3>Workloads by state</h3>
+              <p className="sub">Every workload you own, grouped by its current state.</p>
+            </div>
+          </div>
+          {workloads.length === 0 ? (
+            <p className="sub">No workloads yet — the breakdown appears with your first server.</p>
+          ) : (
+            <div style={{ display: 'flex', gap: 18, alignItems: 'center', flexWrap: 'wrap' }}>
+              <Donut segments={stateSegments} centerValue={String(workloads.length)} centerLabel="workloads" />
+              <div className="chart-legend" style={{ flex: 1, minWidth: 130 }}>
+                {stateSegments.map((s) => (
+                  <div className="li" key={s.label}>
+                    <span className="sw" style={{ background: s.color }} aria-hidden="true" />
+                    {s.label}
+                    <b>{s.value}</b>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="card" data-testid="dash-wallet-chart">
+          <div className="card-head">
+            <div className="ch-main">
+              <h3>Token balance trend</h3>
+              <p className="sub">Your token balance across your recent ledger history.</p>
+            </div>
+            <Link to="/wallet" className="btn btn-sm">
+              Wallet <ArrowRight size={14} aria-hidden="true" />
+            </Link>
+          </div>
+          {tokenSeries.length >= 2 ? (
+            <>
+              <Sparkline points={tokenSeries} label={`Token balance trend, currently ${balances.tokens ?? 0} tokens`} />
+              <p className="sub" style={{ marginTop: 8 }}>
+                Now <b style={{ color: 'var(--text)' }}>{balances.tokens ?? 0} tokens</b> · {tokenSeries.length} ledger movements
+              </p>
+            </>
+          ) : (
+            <p className="sub">Not enough token history yet — claims, purchases and conversions will draw this trend.</p>
+          )}
+        </div>
+
+        <div className="card" data-testid="dash-activity-feed">
+          <div className="card-head">
+            <div className="ch-main">
+              <h3>Recent activity</h3>
+              <p className="sub">The latest actions recorded on your account.</p>
+            </div>
+            <Link to="/activity" className="btn btn-sm">
+              View all <ArrowRight size={14} aria-hidden="true" />
+            </Link>
+          </div>
+          {feed.length === 0 ? (
+            <p className="sub">Nothing recorded yet — creates, claims and purchases will show up here.</p>
+          ) : (
+            <div className="feed">
+              {feed.map((r) => {
+                const Icon = feedIcon(r.action)
+                return (
+                  <div className="feed-item" key={r.id}>
+                    <span className="fi-icon">
+                      <Icon size={15} aria-hidden="true" />
+                    </span>
+                    <div className="fi-main">
+                      <span className="fi-action">{r.action.replace(/[._]/g, ' ')}</span>
+                      {r.detail && <div className="fi-detail">{r.detail}</div>}
+                    </div>
+                    <span className="fi-when">{ago(r.created_at)}</span>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="card">

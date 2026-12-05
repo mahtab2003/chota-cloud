@@ -191,7 +191,7 @@ export default function AdminConsolePage() {
               <p className="sub">Pool usage and balances use the same read model the user sees.</p>
             </div>
           </div>
-          <div className="table-wrap table-plain">
+          <div className="table-wrap table-plain tall">
             <table className="table">
               <thead>
                 <tr>

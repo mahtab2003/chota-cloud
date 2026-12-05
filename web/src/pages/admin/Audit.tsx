@@ -74,7 +74,7 @@ export default function AdminAuditPage() {
           <EmptyState icon={ScrollText} title="No audit entries match" text="Widen the filters, or wait for platform activity to record entries." />
         ) : (
           <>
-            <div className="table-wrap table-plain">
+            <div className="table-wrap table-plain tall">
               <table className="table">
                 <thead>
                   <tr>

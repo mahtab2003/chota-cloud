@@ -303,7 +303,7 @@ export default function AdminTemplatesPage() {
               <NumField label="Default RAM MB" value={gameForm.default_ram_mb} onChange={(n) => setGameForm({ ...gameForm, default_ram_mb: n })} />
               <NumField label="Default disk MB" value={gameForm.default_disk_mb} onChange={(n) => setGameForm({ ...gameForm, default_disk_mb: n })} />
               <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <input type="checkbox" className="check" checked={gameForm.enabled ?? true} onChange={(e) => setGameForm({ ...gameForm, enabled: e.target.checked })} aria-label="Game template enabled" />
+                <input type="checkbox" className="check switch" checked={gameForm.enabled ?? true} onChange={(e) => setGameForm({ ...gameForm, enabled: e.target.checked })} aria-label="Game template enabled" />
                 <span className="field-label" style={{ margin: 0 }}>Enabled</span>
               </label>
             </div>
@@ -356,7 +356,7 @@ export default function AdminTemplatesPage() {
               <NumField label="Default RAM MB" value={vmForm.default_ram_mb} onChange={(n) => setVmForm({ ...vmForm, default_ram_mb: n })} />
               <NumField label="Default disk MB" value={vmForm.default_disk_mb} onChange={(n) => setVmForm({ ...vmForm, default_disk_mb: n })} />
               <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <input type="checkbox" className="check" checked={vmForm.enabled ?? true} onChange={(e) => setVmForm({ ...vmForm, enabled: e.target.checked })} aria-label="VM template enabled" />
+                <input type="checkbox" className="check switch" checked={vmForm.enabled ?? true} onChange={(e) => setVmForm({ ...vmForm, enabled: e.target.checked })} aria-label="VM template enabled" />
                 <span className="field-label" style={{ margin: 0 }}>Enabled</span>
               </label>
             </div>

@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
-  Activity, Boxes, Cloud, Gift, KeyRound, LayoutDashboard, LayoutTemplate, Menu, Plug, Scale, Server, Settings,
+  Activity, Boxes, Cloud, Gift, KeyRound, LayoutDashboard, LayoutTemplate, Menu, Plug, Scale, Search, Server, Settings,
   ShieldAlert, ShieldCheck, SlidersHorizontal, Star, Store, Ticket, Wallet, X, type LucideIcon,
 } from 'lucide-react'
 import { useApp } from './AppContext'
@@ -59,6 +59,141 @@ function titleFor(pathname: string): string {
     if (prefix === '/' ? pathname === '/' : pathname.startsWith(prefix)) return title
   }
   return 'SingleCloud'
+}
+
+interface CmdResult {
+  key: string
+  group: string
+  label: string
+  sub?: string
+  icon: LucideIcon
+  to: string
+}
+
+/** Command-bar quick jump (desktop topbar): filters the nav
+ * destinations and the account's own workloads from context data —
+ * no extra API calls. Ctrl/Cmd+K focuses it; arrows + Enter drive
+ * the menu; Escape closes. */
+function CmdSearch({ pages }: { pages: NavEntry[] }) {
+  const { workloads } = useApp()
+  const navigate = useNavigate()
+  const [q, setQ] = useState('')
+  const [open, setOpen] = useState(false)
+  const [hot, setHot] = useState(0)
+  const inputRef = useRef<HTMLInputElement | null>(null)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        inputRef.current?.focus()
+        setOpen(true)
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [])
+
+  useEffect(() => {
+    if (!open) return
+    const onDoc = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', onDoc)
+    return () => document.removeEventListener('mousedown', onDoc)
+  }, [open ])
+
+  const results = useMemo<CmdResult[]>(() => {
+    const needle = q.trim().toLowerCase()
+    const pageHits: CmdResult[] = pages
+      .filter((p) => !needle || p.label.toLowerCase().includes(needle))
+      .map((p) => ({ key: `page:${p.to}`, group: 'Go to', label: p.label, icon: p.icon, to: p.to }))
+    const wlHits: CmdResult[] = (workloads ?? [])
+      .filter((w) => !needle || w.name.toLowerCase().includes(needle))
+      .slice(0, 6)
+      .map((w) => ({
+        key: `wl:${w.id}`,
+        group: 'Workloads',
+        label: w.name,
+        sub: `${w.kind} · ${w.state}`,
+        icon: Boxes,
+        to: `/workloads/${w.id}`,
+      }))
+    return [...pageHits, ...wlHits].slice(0, 12)
+  }, [q, pages, workloads])
+
+  useEffect(() => setHot(0), [q])
+
+  const go = (r: CmdResult) => {
+    setOpen(false)
+    setQ('')
+    inputRef.current?.blur()
+    navigate(r.to)
+  }
+
+  let lastGroup = ''
+  return (
+    <div className="cmd" ref={rootRef}>
+      <Search size={15} aria-hidden="true" />
+      <input
+        ref={inputRef}
+        className="cmd-input"
+        type="text"
+        role="combobox"
+        aria-expanded={open}
+        aria-label="Quick jump to a page or workload"
+        placeholder="Jump to…"
+        value={q}
+        onChange={(e) => {
+          setQ(e.target.value)
+          setOpen(true)
+        }}
+        onFocus={() => setOpen(true)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            setOpen(false)
+            inputRef.current?.blur()
+          } else if (e.key === 'ArrowDown') {
+            e.preventDefault()
+            setHot((h) => Math.min(h + 1, results.length - 1))
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault()
+            setHot((h) => Math.max(h - 1, 0))
+          } else if (e.key === 'Enter' && results[hot]) {
+            e.preventDefault()
+            go(results[hot])
+          }
+        }}
+      />
+      {!open && <span className="cmd-kbd">Ctrl K</span>}
+      {open && (
+        <div className="cmd-menu" role="listbox" aria-label="Quick jump results">
+          {results.length === 0 && <div className="cmd-empty">No matches for “{q}”.</div>}
+          {results.map((r, i) => {
+            const head = r.group !== lastGroup ? r.group : null
+            lastGroup = r.group
+            return (
+              <span key={r.key}>
+                {head && <div className="cmd-group">{head}</div>}
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={i === hot}
+                  className={`cmd-item ${i === hot ? 'hot' : ''}`}
+                  onMouseEnter={() => setHot(i)}
+                  onClick={() => go(r)}
+                >
+                  <r.icon size={15} aria-hidden="true" /> {r.label}
+                  {r.sub && <span className="cmd-sub">{r.sub}</span>}
+                </button>
+              </span>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
 }
 
 /** App shell (redesign): desktop sidebar + mobile offcanvas drawer
@@ -230,6 +365,7 @@ export default function Shell({ children }: { children?: ReactNode }) {
             <Menu size={22} aria-hidden="true" />
           </button>
           <span className="crumb">{titleFor(location.pathname)}</span>
+          <CmdSearch pages={account.role === 'admin' ? [...mainNav, ...adminNav] : mainNav} />
           <div className="spacer" />
           <span className="user-chip">
             <span className="avatar" aria-hidden="true">{account.username.slice(0, 2)}</span>
@@ -270,7 +406,9 @@ export default function Shell({ children }: { children?: ReactNode }) {
       <nav className="bottom-nav" aria-label="Mobile">
         {bottomNav.map((n) => (
           <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => (isActive ? 'active' : '')}>
-            <n.icon size={20} strokeWidth={2} aria-hidden="true" />
+            <span className="tab-icon">
+              <n.icon size={21} strokeWidth={2} aria-hidden="true" />
+            </span>
             {n.label}
             {n.badge !== undefined && n.badge > 0 && <span className="nav-badge">{n.badge}</span>}
           </NavLink>

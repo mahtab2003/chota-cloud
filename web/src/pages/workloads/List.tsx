@@ -148,7 +148,7 @@ export default function WorkloadListPage() {
   }
 
   return (
-    <>
+    <div data-testid="workloads-page" style={{ display: 'contents' }}>
       <PageHeader
         title="Workloads"
         sub="Game servers, containers and VMs — all drawing from the one pool in the sidebar."
@@ -338,6 +338,9 @@ export default function WorkloadListPage() {
           </p>
         </>
       )}
-    </>
+      <Link to="/workloads/new" className="fab" aria-label="Create a new workload">
+        <Plus size={20} aria-hidden="true" /> New
+      </Link>
+    </div>
   )
 }

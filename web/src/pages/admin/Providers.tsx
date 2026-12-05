@@ -99,7 +99,7 @@ export default function AdminProvidersPage() {
       <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
         <input
           type="checkbox"
-          className="check"
+          className="check switch"
           checked={form.enabled}
           onChange={(e) => set({ ...form, enabled: e.target.checked })}
           aria-label="Enabled"

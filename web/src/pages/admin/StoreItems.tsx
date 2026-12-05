@@ -200,7 +200,7 @@ export default function AdminStoreItemsPage() {
               <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 <input
                   type="checkbox"
-                  className="check"
+                  className="check switch"
                   checked={form.enabled}
                   onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
                   aria-label="Store item enabled"

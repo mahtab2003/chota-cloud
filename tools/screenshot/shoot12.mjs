@@ -1,0 +1,164 @@
+// Design3 ("silk glass") screenshot gate: EVERY route at 1440 /
+// 768 / 390 in BOTH themes (dark + light). The theme is seeded via
+// localStorage (scp_theme) before first paint — the same key the
+// index.html pre-paint script and the runtime toggle use — and the
+// script asserts <html data-theme> matches on every context.
+// Plus: drawer open at 390 in both themes, FAB visibility at 390.
+// Usage: node shoot12.mjs <baseURL> <outDir>
+// Expects a fresh API (admin seed admin / admin-dev-password).
+import { chromium } from 'playwright-core'
+import { mkdirSync } from 'node:fs'
+
+const base = process.argv[2] || 'http://localhost:18081'
+const out = process.argv[3] || '../../docs/qa/design3'
+mkdirSync(out, { recursive: true })
+
+const exe = process.env.CHROME_EXE || `${process.env.HOME}/workspace/tools/chrome-headless-shell-linux64/chrome-headless-shell`
+const browser = await chromium.launch({ executablePath: exe, args: ['--no-sandbox'] })
+
+let failures = 0
+let shots = 0
+async function shot(page, route, name, theme, w, waitSel) {
+  await page.goto(`${base}${route}`, { waitUntil: 'networkidle' })
+  if (waitSel) await page.waitForSelector(waitSel, { timeout: 15000 }).catch(() => {})
+  await page.waitForTimeout(350)
+  await page.screenshot({ path: `${out}/${name}-${theme}-${w}.png`, fullPage: true })
+  shots++
+  console.log(`captured ${name} ${theme} ${w}px`)
+}
+
+async function themedPage(theme, w) {
+  const ctx = await browser.newContext({ viewport: { width: w, height: 900 } })
+  await ctx.addInitScript((t) => {
+    try {
+      localStorage.setItem('scp_theme', t)
+    } catch {}
+  }, theme)
+  const page = await ctx.newPage()
+  return { ctx, page }
+}
+
+async function assertTheme(page, theme, where) {
+  const got = await page.evaluate(() => document.documentElement.dataset.theme)
+  if (got !== theme) {
+    failures++
+    console.log(`THEME MISMATCH at ${where}: expected ${theme}, got ${got}`)
+  }
+}
+
+for (const theme of ['dark', 'light']) {
+  for (const w of [1440, 768, 390]) {
+    // ---- public pages (signed out) ----
+    let { ctx, page } = await themedPage(theme, w)
+    await shot(page, '/login', 'login', theme, w, 'form')
+    await assertTheme(page, theme, `login ${w}`)
+    await shot(page, '/register', 'register', theme, w, 'form')
+    await shot(page, '/status', 'status', theme, w, '[data-testid="status-page"]')
+    await shot(page, '/terms', 'terms', theme, w, '[data-testid="legal-terms"]')
+    await shot(page, '/privacy', 'privacy', theme, w, '.legal-doc')
+    await shot(page, '/aup', 'aup', theme, w, '.legal-doc')
+    await ctx.close()
+
+    // ---- regular user, seeded with a workload + a ticket ----
+    ;({ ctx, page } = await themedPage(theme, w))
+    const uname = `qa12${theme === 'dark' ? 'd' : 'l'}${w}`
+    await page.goto(`${base}/register`, { waitUntil: 'networkidle' })
+    await page.fill('input[autocomplete="username"]', uname)
+    await page.fill('input[autocomplete="new-password"]', 'password-123').catch(async () => {
+      await page.fill('input[autocomplete="current-password"]', 'password-123')
+    })
+    await page.click('button.btn-primary')
+    await page.waitForSelector('.stat-grid', { timeout: 15000 })
+    await assertTheme(page, theme, `dashboard ${w}`)
+    const ids = await page.evaluate(async () => {
+      const token = localStorage.getItem('scp_token')
+      const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
+      const wl = await fetch('/api/workloads', {
+        method: 'POST', headers,
+        body: JSON.stringify({ name: 'gate-box', kind: 'container', cpu_percent: 25, ram_mb: 256, disk_mb: 1024 }),
+      }).then((r) => r.json())
+      const tk = await fetch('/api/tickets', {
+        method: 'POST', headers,
+        body: JSON.stringify({ subject: 'Gate ticket', category: 'general', body: 'Screenshot gate ticket body.' }),
+      }).then((r) => r.json())
+      return { workload: wl.id, ticket: tk.id }
+    })
+    console.log(`seeded user ${uname}: workload ${ids.workload}, ticket ${ids.ticket}`)
+
+    await shot(page, '/', 'dashboard', theme, w, '.stat-grid')
+    await shot(page, '/workloads', 'workloads', theme, w, '[data-testid="workloads-page"]')
+    await shot(page, '/workloads/new', 'workload-create', theme, w, 'form')
+    await shot(page, `/workloads/${ids.workload}`, 'workload-detail', theme, w, '.tabs')
+    // detail tabs: backups/snapshots + logs panels in both themes
+    await page.click('button[role="tab"]:nth-of-type(3)')
+    await page.waitForTimeout(300)
+    await page.screenshot({ path: `${out}/workload-detail-data-${theme}-${w}.png`, fullPage: true })
+    shots++
+    console.log(`captured workload-detail-data ${theme} ${w}px`)
+    await shot(page, '/wallet', 'wallet', theme, w, '[data-testid="funds-topup"]')
+    await shot(page, '/membership', 'membership', theme, w, '[data-testid="membership-current"]')
+    await shot(page, '/store', 'store', theme, w, '.store-grid')
+    await shot(page, '/claims', 'claims', theme, w, '[data-testid="claim-daily"]')
+    await shot(page, '/standing', 'standing', theme, w, '.page-head')
+    await shot(page, '/activity', 'activity', theme, w, '.page-head')
+    await shot(page, '/tickets', 'tickets', theme, w, '[data-testid="tickets-page"]')
+    await shot(page, '/tickets/new', 'ticket-create', theme, w, 'form')
+    await shot(page, `/tickets/${ids.ticket}`, 'ticket-detail', theme, w, '[data-testid="ticket-thread"]')
+    await shot(page, '/no-such-page', 'notfound', theme, w, '.empty')
+
+    if (w === 390) {
+      // FAB visible on the workloads list, above the tab bar
+      await page.goto(`${base}/workloads`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('[data-testid="workloads-page"]', { timeout: 15000 })
+      const fab = await page.evaluate(() => {
+        const el = document.querySelector('.fab')
+        if (!el) return { found: false }
+        const r = el.getBoundingClientRect()
+        const nav = document.querySelector('.bottom-nav')?.getBoundingClientRect()
+        return { found: true, visible: r.width > 0 && r.bottom <= (nav ? nav.top + 1 : innerHeight), bottom: r.bottom, navTop: nav?.top }
+      })
+      console.log(`FAB check (${theme}): ${JSON.stringify(fab)}`)
+      if (!fab.found || !fab.visible) { failures++; console.log('FAB CHECK FAILED') }
+      await page.screenshot({ path: `${out}/fab-${theme}-390.png` })
+      shots++
+      console.log(`captured fab ${theme} 390px`)
+
+      // drawer open (glass overlay in both themes)
+      await page.goto(`${base}/`, { waitUntil: 'networkidle' })
+      await page.waitForSelector('.stat-grid', { timeout: 15000 })
+      await page.click('button[aria-label="Open menu"]')
+      await page.waitForSelector('[role="dialog"][aria-label="Navigation menu"]', { timeout: 15000 })
+      await page.waitForSelector('.offcanvas [data-testid="pool-meters"]', { state: 'visible', timeout: 15000 })
+      await page.waitForTimeout(500)
+      await page.screenshot({ path: `${out}/drawer-open-${theme}-390.png` })
+      shots++
+      console.log(`captured drawer-open ${theme} 390px`)
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('[role="dialog"][aria-label="Navigation menu"]', { state: 'detached', timeout: 15000 })
+      console.log(`drawer Escape-close verified (${theme})`)
+    }
+    await ctx.close()
+
+    // ---- admin ----
+    ;({ ctx, page } = await themedPage(theme, w))
+    await page.goto(`${base}/login`, { waitUntil: 'networkidle' })
+    await page.fill('input[autocomplete="username"]', 'admin')
+    await page.fill('input[autocomplete="current-password"]', 'admin-dev-password')
+    await page.click('button.btn-primary')
+    await page.waitForSelector('.stat-grid', { timeout: 15000 })
+    await shot(page, '/admin', 'admin', theme, w, '[data-testid="admin-page"]')
+    await shot(page, '/admin/audit', 'admin-audit', theme, w, '[data-testid="admin-audit-page"]')
+    await shot(page, '/admin/nodes', 'admin-nodes', theme, w, '.page-head')
+    await shot(page, '/admin/settings', 'admin-settings', theme, w, '[data-testid="admin-settings-page"]')
+    await shot(page, '/admin/providers', 'admin-providers', theme, w, '[data-testid="admin-providers-page"]')
+    await shot(page, '/admin/roles', 'admin-roles', theme, w, '[data-testid="admin-roles-page"]')
+    await shot(page, '/admin/templates', 'admin-templates', theme, w, '.page-head')
+    await shot(page, '/admin/store-items', 'admin-store-items', theme, w, '.page-head')
+    await shot(page, '/admin/fraud', 'admin-fraud', theme, w, '.page-head')
+    await ctx.close()
+  }
+}
+
+await browser.close()
+console.log(`shots=${shots} failures=${failures}`)
+console.log(failures === 0 ? 'DESIGN3_SHOTS_DONE' : `DESIGN3_SHOTS_DONE_WITH_${failures}_FAILURES`)

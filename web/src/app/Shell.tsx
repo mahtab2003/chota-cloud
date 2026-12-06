@@ -297,19 +297,22 @@ export default function Shell({ children }: { children?: ReactNode }) {
         <span className="brand-mark">
           <Cloud size={17} aria-hidden="true" />
         </span>
-        <span style={{ color: 'var(--text)' }}>
-          Single<span>Cloud</span>
-        </span>
+        {/* Fix pass: one-colour wordmark — the orange lives in the
+            brand-mark tile only. */}
+        <span>SingleCloud</span>
       </Link>
-      <div className="nav-section">Platform</div>
-      {navList(mainNav, onNavigate)}
-      {account.role === 'admin' && (
-        <>
-          <div className="nav-section">Administration</div>
-          {navList(adminNav, onNavigate)}
-        </>
-      )}
-      <div className="sidebar-spacer" />
+      {/* Fix pass: the nav column is the sidebar's only scroll
+          region; brand, pool box and footer stay pinned in flow. */}
+      <div className="sidebar-nav">
+        <div className="nav-section">Platform</div>
+        {navList(mainNav, onNavigate)}
+        {account.role === 'admin' && (
+          <>
+            <div className="nav-section">Administration</div>
+            {navList(adminNav, onNavigate)}
+          </>
+        )}
+      </div>
       {pool && <PoolMeters pool={pool} balances={balances} runtime={runtime} />}
       <div className="footer-links">
         <Link to="/settings" onClick={onNavigate}>Settings</Link>

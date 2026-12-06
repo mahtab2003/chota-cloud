@@ -6,26 +6,35 @@
  * lightness for the dark one; tracks and text ride theme tokens. */
 import type { LedgerEntry } from '../api'
 
+/* The same semantic state palette as the badge classes in
+   theme.css (fix pass): running = green, stopped = neutral grey,
+   queued/starting = amber, parked/hibernated = violet,
+   suspended/error = red. SVG fills use the dark-theme solid of
+   each family; both themes read the same hue. */
 export const STATE_COLORS: Record<string, string> = {
   running: '#3fb96f',
   active: '#3fb96f',
   online: '#3fb96f',
-  stopped: '#e0a63f',
-  parked: '#e0a63f',
-  pending: '#e0a63f',
-  awaiting_user: '#e0a63f',
-  queued: '#ff7a18',
-  open: '#ff7a18',
-  awaiting_staff: '#ff7a18',
+  paid: '#3fb96f',
+  stopped: '#8e8e97',
+  closed: '#8e8e97',
   created: '#8e8e97',
+  cancelled: '#e5534b',
+  queued: '#e0a63f',
+  starting: '#e0a63f',
+  pending: '#e0a63f',
+  open: '#e0a63f',
+  awaiting_staff: '#e0a63f',
+  review: '#e0a63f',
+  awaiting_user: '#4cc3d9',
+  parked: '#a78bfa',
   hibernated: '#a78bfa',
   resolved: '#a78bfa',
   suspended: '#e5534b',
   past_due: '#e5534b',
   offline: '#e5534b',
   failed: '#e5534b',
-  closed: '#83838d',
-  cancelled: '#83838d',
+  terminated: '#e5534b',
 }
 
 /** Cumulative balance series for one currency from ledger entries

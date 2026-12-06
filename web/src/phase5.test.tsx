@@ -36,7 +36,13 @@ describe('PoolMeters Runtime meter (Phase 5)', () => {
     render(<PoolMeters pool={POOL} runtime={rt} />)
     const meter = screen.getByTestId('runtime-meter')
     expect(meter.textContent).toContain('1d 1h')
-    expect(meter.textContent).toContain('Burning 1h 0m/hour across 1 VPS workload(s)')
+    // Fix pass: the runtime facts render as label/value rows (no
+    // mid-unit wrapping) instead of one long sentence.
+    expect(meter.textContent).toContain('Burn rate')
+    expect(meter.textContent).toContain('1h 0m / hour')
+    expect(meter.textContent).toContain('VPS workloads')
+    expect(meter.textContent).toContain('Per token')
+    expect(meter.textContent).toContain('1d 0h')
   })
   it('warns plainly when Runtime is empty and workloads are held', () => {
     const rt = {
@@ -45,7 +51,10 @@ describe('PoolMeters Runtime meter (Phase 5)', () => {
       grace_ends_at: '2026-12-10T00:00:00Z', in_grace: true, held_workloads: 2,
     } as RuntimeStatus
     render(<PoolMeters pool={POOL} runtime={rt} />)
-    expect(screen.getByTestId('runtime-meter').textContent).toContain('2 VPS workload(s) held')
+    const meter = screen.getByTestId('runtime-meter')
+    expect(meter.textContent).toContain('Empty — held')
+    expect(meter.textContent).toContain('Held workloads')
+    expect(meter.textContent).toContain('Deleted after')
   })
 })
 

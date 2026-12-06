@@ -95,7 +95,7 @@ describe('Mobile offcanvas drawer', () => {
   it('opens with brand, full navigation and user chip inside a dialog', async () => {
     const { trigger, dialog } = await openDrawer()
     expect(trigger.getAttribute('aria-expanded')).toBe('true')
-    expect(within(dialog).getByText('Single')).toBeTruthy()
+    expect(within(dialog).getByText('SingleCloud')).toBeTruthy()
     expect(within(dialog).getByRole('link', { name: /Workloads/ })).toBeTruthy()
     expect(within(dialog).getByRole('link', { name: /Claim Centre/ })).toBeTruthy()
     expect(within(dialog).getByText('qa · user · free')).toBeTruthy()

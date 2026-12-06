@@ -114,7 +114,7 @@ export default function DashboardPage() {
         <ActivityWidget feed={feed} />
         <SupportWidget openCount={openTickets} unread={ticketUnread} />
 
-        <section className="card widget w-md" aria-label="Discord">
+        <section className="card widget gw-md" aria-label="Discord">
           <div className="card-head">
             <div className="ch-main">
               <h3>Discord {account.discord_linked ? '— linked' : ''}</h3>
@@ -126,7 +126,7 @@ export default function DashboardPage() {
             </div>
           </div>
           {!account.discord_linked ? (
-            <div className="row-actions">
+            <div className="row-actions w-action">
               <input
                 className="input"
                 style={{ maxWidth: 260 }}
@@ -140,7 +140,7 @@ export default function DashboardPage() {
               </button>
             </div>
           ) : (
-            <div className="row-actions">
+            <div className="row-actions w-action">
               <button type="button" className="btn" disabled={busy} onClick={unlink}>
                 Unlink {account.discord_username}
               </button>
@@ -148,14 +148,11 @@ export default function DashboardPage() {
           )}
         </section>
 
-        <section className="card widget w-md" aria-label="Recent workloads">
+        <section className="card widget gw-md" aria-label="Recent workloads">
           <div className="card-head">
             <div className="ch-main">
               <h3>Recent workloads</h3>
             </div>
-            <Link to="/workloads" className="btn btn-sm">
-              View all
-            </Link>
           </div>
           {workloads.length === 0 ? (
             <EmptyState
@@ -202,6 +199,11 @@ export default function DashboardPage() {
               </table>
             </div>
           )}
+          <div className="w-action">
+            <Link to="/workloads" className="btn btn-sm">
+              View all
+            </Link>
+          </div>
         </section>
       </div>
     </>

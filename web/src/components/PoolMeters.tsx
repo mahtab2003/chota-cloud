@@ -42,13 +42,48 @@ export default function PoolMeters({ pool, balances, runtime }: { pool: Pool; ba
             <span>Runtime</span>
             <b>{formatRuntime(runtime.balance_seconds)}</b>
           </div>
-          <p className="sub" style={{ margin: 0 }}>
-            {runtime.in_grace
-              ? `Empty — ${runtime.held_workloads} VPS workload(s) held; deleted after ${runtime.grace_ends_at ? new Date(runtime.grace_ends_at).toLocaleDateString() : 'the grace period'} unless topped up`
-              : runtime.burn_seconds_per_hour > 0
-                ? `Burning ${formatRuntime(runtime.burn_seconds_per_hour)}/hour across ${runtime.vps_workloads} VPS workload(s) · 1 token = ${formatRuntime(runtime.seconds_per_token)}`
-                : `Not burning — no container/VM workloads · 1 token = ${formatRuntime(runtime.seconds_per_token)}`}
-          </p>
+          {/* Fix pass: label/value rows like the meters above —
+              the old free-text sentence wrapped mid-unit at
+              sidebar width ("1 token = 1d" / "0h"). Same facts,
+              one row each, values never wrap. */}
+          <div className="pool-rows">
+            {runtime.in_grace ? (
+              <>
+                <div className="pool-row">
+                  <span>Status</span>
+                  <b>Empty — held</b>
+                </div>
+                <div className="pool-row">
+                  <span>Held workloads</span>
+                  <b>{runtime.held_workloads}</b>
+                </div>
+                <div className="pool-row">
+                  <span>Deleted after</span>
+                  <b>{runtime.grace_ends_at ? new Date(runtime.grace_ends_at).toLocaleDateString() : 'grace period'}</b>
+                </div>
+              </>
+            ) : runtime.burn_seconds_per_hour > 0 ? (
+              <>
+                <div className="pool-row">
+                  <span>Burn rate</span>
+                  <b>{formatRuntime(runtime.burn_seconds_per_hour)} / hour</b>
+                </div>
+                <div className="pool-row">
+                  <span>VPS workloads</span>
+                  <b>{runtime.vps_workloads}</b>
+                </div>
+              </>
+            ) : (
+              <div className="pool-row">
+                <span>Burn rate</span>
+                <b>Not burning</b>
+              </div>
+            )}
+            <div className="pool-row">
+              <span>Per token</span>
+              <b>{formatRuntime(runtime.seconds_per_token)}</b>
+            </div>
+          </div>
         </div>
       )}
       {balances && (

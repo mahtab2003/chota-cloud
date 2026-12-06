@@ -28,12 +28,16 @@ function Widget({
       <div className="card-head">
         <div className="ch-main">
           <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Icon size={17} aria-hidden="true" style={{ color: 'var(--accent-strong)' }} /> {title}
+            <Icon size={17} aria-hidden="true" style={{ color: 'var(--muted)' }} /> {title}
           </h3>
         </div>
-        {action}
       </div>
       {children}
+      {/* Fix pass: the widget action is a footer pinned to the
+          bottom of the stretched card (.w-action margin-top:
+          auto), never a header button — no card is a void with a
+          lone button floating at the top. */}
+      {action ? <div className="w-action">{action}</div> : null}
     </section>
   )
 }
@@ -41,7 +45,7 @@ function Widget({
 /** Package & resources: the pool meters + the workload quota. */
 export function PackageWidget({ pool, workloadCount, quota }: { pool: Pool | null; workloadCount: number; quota: number }) {
   return (
-    <Widget title="Package & resources" icon={Cpu} className="w-lg" testid="dash-pool-chart">
+    <Widget title="Package & resources" icon={Cpu} className="gw-lg" testid="dash-pool-chart">
       {pool ? (
         <>
           <HBars
@@ -51,7 +55,7 @@ export function PackageWidget({ pool, workloadCount, quota }: { pool: Pool | nul
               { label: 'Disk', value: pool.used_disk_mb, max: pool.total_disk_mb, display: `${pool.used_disk_mb} / ${pool.total_disk_mb} MB` },
             ]}
           />
-          <p className="sub" style={{ margin: '10px 0 0' }}>
+          <p className="sub w-action" style={{ margin: 0 }}>
             {quota > 0 ? (
               <>Workloads: <b style={{ color: 'var(--text)' }}>{workloadCount} / {quota}</b> — the quota is enforced at creation.</>
             ) : (
@@ -72,7 +76,7 @@ export function RuntimeWidget({ runtime }: { runtime: RuntimeStatus | null }) {
     <Widget
       title="Runtime"
       icon={Clock3}
-      className="w-sm"
+      className="gw-sm"
       action={
         <Link to="/claims" className="btn btn-sm">
           Claim tokens
@@ -109,7 +113,7 @@ export function WalletWidget({ balances }: { balances: Record<string, number> })
     <Widget
       title="Wallet"
       icon={Wallet}
-      className="w-sm"
+      className="gw-sm"
       action={
         <Link to="/wallet" className="btn btn-sm">
           Convert tokens
@@ -137,7 +141,7 @@ export function QuickCreateWidget() {
     { to: '/workloads/new?cat=machines', label: 'Virtual machine', icon: Boxes },
   ]
   return (
-    <Widget title="Quick create" icon={Plus} className="w-sm">
+    <Widget title="Quick create" icon={Plus} className="gw-sm">
       <div className="qc-grid">
         {items.map((i) => (
           <Link key={i.to} to={i.to} className="qc-item">
@@ -161,7 +165,7 @@ export function NodeStatusWidget({ nodes }: { nodes: PublicNode[] | null }) {
     <Widget
       title="Nodes"
       icon={Server}
-      className="w-sm"
+      className="gw-sm"
       action={
         <Link to="/status" className="btn btn-sm">
           Status
@@ -222,7 +226,7 @@ export function ActivityWidget({ feed }: { feed: FeedRow[] }) {
     <Widget
       title="Recent activity"
       icon={Activity}
-      className="w-lg"
+      className="gw-lg"
       testid="dash-activity-feed"
       action={
         <Link to="/activity" className="btn btn-sm">
@@ -258,7 +262,7 @@ export function ActivityWidget({ feed }: { feed: FeedRow[] }) {
 /** Support: open ticket count + the one action (open a ticket). */
 export function SupportWidget({ openCount, unread }: { openCount: number | null; unread: number }) {
   return (
-    <Widget title="Support" icon={Ticket} className="w-sm">
+    <Widget title="Support" icon={Ticket} className="gw-sm">
       {openCount === null ? (
         <p className="sub">Ticket data unavailable.</p>
       ) : (

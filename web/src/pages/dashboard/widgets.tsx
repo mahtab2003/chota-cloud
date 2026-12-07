@@ -124,7 +124,7 @@ export function WalletWidget({ balances }: { balances: Record<string, number> })
         {rows.map(([k, v]) => (
           <div className="kv-row" key={k} style={{ padding: '8px 0' }}>
             <span className="kv-k" style={{ flexBasis: 90 }}>{k}</span>
-            <span className="kv-v" style={{ fontWeight: 700, fontSize: 'var(--fs-md)' }}>{v}</span>
+            <span className="kv-v" style={{ fontWeight: 500, fontSize: 'var(--fs-md)' }}>{v}</span>
           </div>
         ))}
       </div>

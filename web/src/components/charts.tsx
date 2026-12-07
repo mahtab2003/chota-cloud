@@ -7,34 +7,35 @@
 import type { LedgerEntry } from '../api'
 
 /* The same semantic state palette as the badge classes in
-   theme.css (fix pass): running = green, stopped = neutral grey,
-   queued/starting = amber, parked/hibernated = violet,
-   suspended/error = red. SVG fills use the dark-theme solid of
-   each family; both themes read the same hue. */
+   theme.css (fix pass): running = forest, stopped = neutral grey,
+   queued/starting = honey, parked/hibernated = amethyst,
+   suspended/error = crimson, awaiting_user = bluetron
+   (ChotaCloud config accents, Design5). SVG fills use the
+   config solid of each family; both themes read the same hue. */
 export const STATE_COLORS: Record<string, string> = {
-  running: '#3fb96f',
-  active: '#3fb96f',
-  online: '#3fb96f',
-  paid: '#3fb96f',
-  stopped: '#8e8e97',
-  closed: '#8e8e97',
-  created: '#8e8e97',
-  cancelled: '#e5534b',
-  queued: '#e0a63f',
-  starting: '#e0a63f',
-  pending: '#e0a63f',
-  open: '#e0a63f',
-  awaiting_staff: '#e0a63f',
-  review: '#e0a63f',
-  awaiting_user: '#4cc3d9',
-  parked: '#a78bfa',
-  hibernated: '#a78bfa',
-  resolved: '#a78bfa',
-  suspended: '#e5534b',
-  past_due: '#e5534b',
-  offline: '#e5534b',
-  failed: '#e5534b',
-  terminated: '#e5534b',
+  running: '#42c366',
+  active: '#42c366',
+  online: '#42c366',
+  paid: '#42c366',
+  stopped: '#9c9c9c',
+  closed: '#9c9c9c',
+  created: '#9c9c9c',
+  cancelled: '#eb3424',
+  queued: '#ecb730',
+  starting: '#ecb730',
+  pending: '#ecb730',
+  open: '#ecb730',
+  awaiting_staff: '#ecb730',
+  review: '#ecb730',
+  awaiting_user: '#2a6dfb',
+  parked: '#9061ff',
+  hibernated: '#9061ff',
+  resolved: '#9061ff',
+  suspended: '#eb3424',
+  past_due: '#eb3424',
+  offline: '#eb3424',
+  failed: '#eb3424',
+  terminated: '#eb3424',
 }
 
 /** Cumulative balance series for one currency from ledger entries
@@ -51,7 +52,7 @@ export function balanceSeries(entries: LedgerEntry[], currency: string, current:
 }
 
 export function stateColor(state: string): string {
-  return STATE_COLORS[state] ?? '#a1a1aa'
+  return STATE_COLORS[state] ?? '#9c9c9c'
 }
 
 export interface DonutSegment {
@@ -113,10 +114,10 @@ export function Donut({
               />
             )
           })}
-      <text x="50%" y="47%" textAnchor="middle" fill="var(--text)" fontSize="25" fontWeight="800">
+      <text x="50%" y="47%" textAnchor="middle" fill="var(--text)" fontSize="25" fontWeight="500">
         {centerValue}
       </text>
-      <text x="50%" y="62%" textAnchor="middle" fill="var(--muted)" fontSize="11" fontWeight="600">
+      <text x="50%" y="62%" textAnchor="middle" fill="var(--muted)" fontSize="11" fontWeight="500">
         {centerLabel}
       </text>
     </svg>

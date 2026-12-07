@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
-  Activity, Boxes, Cloud, Cog, Gift, KeyRound, LayoutDashboard, LayoutTemplate, Menu, Plug, Scale, Search, Server, Settings,
+  Activity, Boxes, Cog, Flame, Gift, KeyRound, LayoutDashboard, LayoutTemplate, Menu, Plug, Scale, Search, Server, Settings,
   ShieldAlert, ShieldCheck, SlidersHorizontal, Star, Store, Ticket, Wallet, X, type LucideIcon,
 } from 'lucide-react'
 import { useApp } from './AppContext'
@@ -59,7 +59,7 @@ function titleFor(pathname: string): string {
   for (const [prefix, title] of TITLES) {
     if (prefix === '/' ? pathname === '/' : pathname.startsWith(prefix)) return title
   }
-  return 'SingleCloud'
+  return 'ChotaCloud'
 }
 
 interface CmdResult {
@@ -295,11 +295,11 @@ export default function Shell({ children }: { children?: ReactNode }) {
     <>
       <Link to="/" className="brand" onClick={onNavigate}>
         <span className="brand-mark">
-          <Cloud size={17} aria-hidden="true" />
+          <Flame size={17} aria-hidden="true" />
         </span>
-        {/* Fix pass: one-colour wordmark — the orange lives in the
+        {/* Fix pass: one-colour wordmark — heat lives in the
             brand-mark tile only. */}
-        <span>SingleCloud</span>
+        <span>ChotaCloud</span>
       </Link>
       {/* Fix pass: the nav column is the sidebar's only scroll
           region; brand, pool box and footer stay pinned in flow. */}

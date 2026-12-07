@@ -16,23 +16,37 @@ import WorkloadCreatePage from './pages/workloads/Create'
 // the only drawer trigger; exactly five tabs), the Settings page
 // theme control, and the sandbox OS catalogue in the wizard.
 
-describe('Tailwind + Halfmoon design tokens', () => {
-  it('theme.css is built on Tailwind v4 with sharp Halfmoon radii', () => {
+describe('Tailwind + ChotaCloud design tokens (Design5)', () => {
+  it('theme.css is built on Tailwind v4 with the ChotaCloud config tokens', () => {
     expect(themeCss).toContain('@import "tailwindcss"')
     expect(themeCss).toContain('@theme')
-    // Radius caps: panels 6px, controls 4px, badges 3px.
-    expect(themeCss).toContain('--radius: 6px')
-    expect(themeCss).toContain('--radius-sm: 4px')
-    expect(themeCss).toContain('--radius-xs: 3px')
-    // The glass look is gone: no blur filters, no aurora, no old
-    // pillowy radii anywhere in the stylesheet.
+    // Config radii: cards 12px, controls 8px, large surfaces 16px.
+    expect(themeCss).toContain('--radius: 12px')
+    expect(themeCss).toContain('--radius-sm: 8px')
+    expect(themeCss).toContain('--radius-xs: 8px')
+    expect(themeCss).toContain('--radius-lg: 16px')
+    // The glass look is gone: no blur filters, no aurora.
     expect(themeCss).not.toContain('backdrop-filter')
     expect(themeCss).not.toContain('--aurora')
-    expect(themeCss).not.toContain('--radius: 16px')
     expect(themeCss).not.toContain('--radius-tile: 20px')
-    // Orange accent kept in both themes.
-    expect(themeCss).toContain('--accent: #ff7a18')
-    expect(themeCss).toContain('--accent: #e05e00')
+    // Heat is the one brand colour, identical in both themes; the
+    // Halfmoon/Altare oranges are retired.
+    expect(themeCss).toContain('--heat-100: #fa5d19')
+    expect(themeCss).toContain('--accent: #fa5d19')
+    expect(themeCss).not.toContain('#ff7a18')
+    expect(themeCss).not.toContain('#e05e00')
+    // Config surfaces + semantic accents.
+    expect(themeCss).toContain('--bg: #0a0a0a')
+    expect(themeCss).toContain('--bg: #f9f9f9')
+    expect(themeCss).toContain('--ok: #42c366')
+    expect(themeCss).toContain('--warn: #ecb730')
+    expect(themeCss).toContain('--danger: #eb3424')
+    expect(themeCss).toContain('--info: #2a6dfb')
+    expect(themeCss).toContain('--violet: #9061ff')
+    // Display P3 variants ship under the wide-gamut media query.
+    expect(themeCss).toContain('@media (color-gamut: p3)')
+    // The primary button carries the config's warm stacked shadow.
+    expect(themeCss).toContain('rgba(250, 93, 25, 0.3)')
   })
 })
 

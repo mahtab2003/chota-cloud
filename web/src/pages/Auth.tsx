@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Cloud } from 'lucide-react'
+import { Flame } from 'lucide-react'
 import { api, setToken } from '../api'
 import { useApp } from '../app/AppContext'
 import { Field } from '../app/ui'
@@ -36,13 +36,15 @@ function AuthForm({ mode }: { mode: 'login' | 'register' }) {
   return (
     <div className="auth-wrap">
       <form className="auth-card" onSubmit={submit}>
+        {/* ChotaCloud design system: one restrained ASCII-flame
+            motif, auth screen only (DESIGN5-REPORT.md). Static —
+            no animation, so reduced-motion needs nothing here. */}
+        <pre className="ascii-flame" aria-hidden="true">{'    )\n   ((\n  (  )\n ( \\/ )\n  \\__/'}</pre>
         <span className="brand">
           <span className="brand-mark">
-            <Cloud size={17} aria-hidden="true" />
+            <Flame size={17} aria-hidden="true" />
           </span>
-          <span style={{ color: 'var(--text)' }}>
-            Single<span>Cloud</span>
-          </span>
+          <span style={{ color: 'var(--text)' }}>ChotaCloud</span>
         </span>
         <h1>{mode === 'register' ? 'Create your account' : 'Welcome back'}</h1>
         <p className="lede">
